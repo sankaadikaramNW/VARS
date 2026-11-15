@@ -163,14 +163,17 @@ function ensureSchema(PDO $pdo): void
         $stmt->execute([$adminLoc, $adminUser]);
     }
 
-    // 3. Visitors table location & authority_by columns
-    $visitorCols = $pdo->query('SHOW COLUMNS FROM visitors')->fetchAll(PDO::FETCH_COLUMN);
-    if (!in_array('location', $visitorCols, true)) {
-        $pdo->exec("ALTER TABLE visitors ADD COLUMN location VARCHAR(60) NOT NULL DEFAULT 'SJP' AFTER parent_camp");
-        $pdo->exec("ALTER TABLE visitors ADD INDEX idx_visitors_location (location)");
-    }
-    if (!in_array('authority_by', $visitorCols, true)) {
-        $pdo->exec("ALTER TABLE visitors ADD COLUMN authority_by VARCHAR(120) NOT NULL DEFAULT '' AFTER remarks");
+    // 3. Visitors table location & authority_by columns (safe check if table exists)
+    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+    if (in_array('visitors', $tables, true)) {
+        $visitorCols = $pdo->query('SHOW COLUMNS FROM visitors')->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('location', $visitorCols, true)) {
+            $pdo->exec("ALTER TABLE visitors ADD COLUMN location VARCHAR(60) NOT NULL DEFAULT 'SJP' AFTER parent_camp");
+            $pdo->exec("ALTER TABLE visitors ADD INDEX idx_visitors_location (location)");
+        }
+        if (!in_array('authority_by', $visitorCols, true)) {
+            $pdo->exec("ALTER TABLE visitors ADD COLUMN authority_by VARCHAR(120) NOT NULL DEFAULT '' AFTER remarks");
+        }
     }
 
     // 4. Inter-Camp Movements & Temporary Accommodation Migration

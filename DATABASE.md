@@ -9,7 +9,6 @@ The Visiting Airmen Record System uses MySQL/MariaDB with `InnoDB` storage engin
 ```
 [locations] (camp codes & names)
     ├── [users] (security police and admin accounts)
-    ├── [visitors] (external visitors check-in / check-out)
     ├── [personnel] (airmen master directory)
     ├── [inter_camp_movements] (movement journeys: origin & destination)
     │       ├── [movement_events] (chronological immutable event stream)
@@ -43,20 +42,8 @@ Stores user credentials and camp assignments.
 - `is_active` TINYINT(1) DEFAULT 1
 - `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
 
-### 3. `visitors` (External Visitor Records)
-Maintains external non-servicemen visitors. Unchanged from v1.
-- `id` INT UNSIGNED AUTO_INCREMENT PRIMARY KEY
-- `svs_no` VARCHAR(40) NOT NULL
-- `` `rank` `` VARCHAR(60) NOT NULL
-- `name` VARCHAR(120) NOT NULL
-- `nic_no` VARCHAR(30) NOT NULL
-- `parent_camp` VARCHAR(120) NOT NULL
-- `location` VARCHAR(60) NOT NULL DEFAULT 'SJP'
-- `remarks` TEXT
-- `authority_by` VARCHAR(120) NOT NULL DEFAULT ''
-- `in_datetime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-- `out_datetime` DATETIME NULL DEFAULT NULL
-- `created_by` INT UNSIGNED NULL
+### 3. `visitors` (Removed in Migration 003)
+Legacy visitor records table dropped in migration `003_remove_visitors_module.sql`. System has transitioned to Service Number-based serviceman registration and inter-camp movement tracking.
 
 ### 4. `personnel` (Airmen Master Directory)
 Fast gate lookup directory for servicemen.
@@ -88,8 +75,6 @@ Core lifecycle record for inter-camp travel.
 - `authority_name` VARCHAR(120) NOT NULL DEFAULT ''
 - `authority_svs` VARCHAR(40) NOT NULL DEFAULT ''
 - `authority_rank` VARCHAR(60) NOT NULL DEFAULT ''
-- `authority_designation` VARCHAR(120) NOT NULL DEFAULT ''
-- `authority_ref` VARCHAR(120) NOT NULL DEFAULT ''
 - `approval_status` ENUM('NOT_VERIFIED','VERIFIED','WAIVED') DEFAULT 'NOT_VERIFIED'
 - `movement_status` ENUM('PENDING_OUT','DEPARTED_ORIGIN','ARRIVED_DESTINATION','DEPARTED_DESTINATION','RETURNED_ORIGIN','COMPLETED','OVERDUE','CANCELLED') DEFAULT 'DEPARTED_ORIGIN'
 - `expected_arrival` DATETIME NULL

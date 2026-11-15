@@ -209,7 +209,6 @@ function require_camp_access(string $campCode, bool $json = true): void
 
 // ── 7. Allowed POST actions whitelist ────────────────────────
 define('ALLOWED_ACTIONS', [
-    'add_visitor',
     'mark_out',
     'delete_visitor',
     'create_user',

@@ -302,11 +302,9 @@ function registerOriginOut(
     }
 
     // 7. Authorizing Officer Details
-    $authRank  = trim($data['authority_rank'] ?? '');
-    $authName  = trim($data['authority_name'] ?? '');
-    $authSvs   = trim($data['authority_svs'] ?? '');
-    $authDesig = trim($data['authority_designation'] ?? '');
-    $authRef   = trim($data['authority_ref'] ?? '');
+    $authRank = trim($data['authority_rank'] ?? '');
+    $authName = trim($data['authority_name'] ?? '');
+    $authSvs  = trim($data['authority_svs'] ?? '');
 
     $expArrival = !empty($data['expected_arrival']) ? date('Y-m-d H:i:s', strtotime($data['expected_arrival'])) : null;
     $expReturn  = !empty($data['expected_return']) ? date('Y-m-d H:i:s', strtotime($data['expected_return'])) : null;
@@ -333,17 +331,17 @@ function registerOriginOut(
         $stmt = $pdo->prepare('
             INSERT INTO inter_camp_movements (
                 movement_ref, svs_no, `rank`, name, section_trade, nic_no, origin_camp, destination_camp,
-                movement_reason, purpose_of_visit, authority_name, authority_svs, authority_rank, authority_designation, authority_ref,
+                movement_reason, purpose_of_visit, authority_name, authority_svs, authority_rank,
                 movement_status, expected_arrival, expected_return, actual_out_at, created_by, created_at
             ) VALUES (
                 ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
                 "DEPARTED_ORIGIN", ?, ?, NOW(), ?, NOW()
             )
         ');
         $stmt->execute([
             $movementRef, $svsNo, $rank, $name, $sectionTrade, $nicNo, $originCamp, $destCamp,
-            $predefinedReason ?: $purpose, $purpose, $authName, $authSvs, $authRank, $authDesig, $authRef,
+            $predefinedReason ?: $purpose, $purpose, $authName, $authSvs, $authRank,
             $expArrival, $expReturn, $userId
         ]);
         $movementId = (int)$pdo->lastInsertId();
@@ -373,7 +371,6 @@ function registerOriginOut(
             'authority_rank'   => $authRank,
             'authority_name'   => $authName,
             'authority_svs'    => $authSvs,
-            'authority_ref'    => $authRef,
         ]);
 
         $pdo->commit();

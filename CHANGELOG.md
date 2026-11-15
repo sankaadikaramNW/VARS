@@ -1,6 +1,31 @@
 # Changelog
 All notable changes to the VARS project are documented in this file.
 
+## [2.2.0] - 2026-11-15
+### Changed
+- **Removed Unused Database Fields (Migration 004)**:
+  - Created and executed `migrations/004_remove_unused_fields.sql`.
+  - Safely dropped `authority_ref` and `authority_designation` columns from the `inter_camp_movements` table.
+  - Streamlined `movement_service.php` insertion queries, audit logs, and frontend movement data bindings to eliminate all obsolete fields.
+- **Removed Signal / Authority Ref Input from Origin OUT Modal**:
+  - Removed "SIGNAL / AUTHORITY REF" input field and binding from the Authorizing Officer details block in the Origin OUT dispatch modal.
+  - Adjusted Authorizing Officer Details grid layout to 3 balanced columns: Officer Rank, Officer Service No, and Officer Full Name.
+- **Fixed Sidebar Navigation "Inter-Camp Movements" Layout & Unnecessary Space**:
+  - Eliminated text wrapping and extra vertical space by applying `whitespace-nowrap` to "Inter-Camp Movements" and companion sidebar buttons.
+  - Expanded sidebar width from `w-64` to `w-72` for optimal layout spacing and single-line badge presentation.
+- **Removed Remarks Field from Origin OUT Dispatch Modal**:
+  - Removed "Gate Remarks" / "Remarks" input field and associated state (`movementForm.remarks`) from the Origin OUT dispatch modal.
+  - Movement events cleanly default to standardized audit logs when dispatching without requiring policemen to enter manual remarks.
+- **Removed "Add Visitor" Function from System**:
+  - Removed `+ Add Visitor` button from header and navigation.
+  - Removed the Add Visitor modal (`modal === 'add'`) and client-side `submitAddVisitor()` AJAX method.
+  - Removed `'add_visitor'` action from `security.php` allowed actions.
+  - Default dashboard view shifted to `activeTab = 'movements'`.
+- **Database Removal of Legacy Visitors Table**:
+  - Created and executed `migrations/003_remove_visitors_module.sql` with `DROP TABLE IF EXISTS visitors;`.
+  - Removed legacy `visitors` table definition from `database.sql`.
+  - Guarded database table checks and query references in `db.php` and `dashboard.php` so the application runs completely error-free without `visitors`.
+
 ## [2.1.0] - 2026-11-15
 ### Added
 - **Service Number-Based Identification & Registration**:

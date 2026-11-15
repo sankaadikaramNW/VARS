@@ -47,59 +47,19 @@ $isProvost       = ($userRole === 'oc_provost' || $isAdmin);
 $isCampAdmin     = ($userRole === 'camp_admin' || $isAdmin);
 $currentLocation = $_SESSION['location'];
 
+$allDbTables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+$hasVisitorsTable = in_array('visitors', $allDbTables, true);
+
 // ── POST handlers (AJAX-friendly JSON responses) ─────────────
-
-// 1. Add new visitor (tagged with active camp location, or selected camp for admin)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_visitor') {
-    csrf_verify(true);
-    header('Content-Type: application/json');
-
-    $fields = ['svs_no','rank','name','nic_no','parent_camp','remarks','authority_by'];
-    $data   = [];
-    foreach ($fields as $f) {
-        $data[$f] = post_str($f, $f === 'remarks' ? 1000 : 120);
-    }
-
-    if ($data['svs_no'] === '' || $data['name'] === '') {
-        echo json_encode(['success' => false, 'message' => 'SVS No and Name are required.']);
-        exit;
-    }
-
-    $targetLocation = $currentLocation;
-    if ($isAdmin && !empty($_POST['location'])) {
-        $requestedLoc = strtoupper(post_str('location', 60));
-        $locCheck = $pdo->prepare('SELECT code FROM locations WHERE code = ? LIMIT 1');
-        $locCheck->execute([$requestedLoc]);
-        if (!$locCheck->fetch()) {
-            echo json_encode(['success' => false, 'message' => 'Selected camp location does not exist.']);
-            exit;
-        }
-        $targetLocation = $requestedLoc;
-    }
-
-    $sql = 'INSERT INTO visitors (svs_no, `rank`, name, nic_no, parent_camp, location, remarks, authority_by, created_by)
-            VALUES (:svs_no, :rank, :name, :nic_no, :parent_camp, :location, :remarks, :authority_by, :uid)';
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute([
-        ':svs_no'       => $data['svs_no'],
-        ':rank'         => $data['rank'],
-        ':name'         => $data['name'],
-        ':nic_no'       => $data['nic_no'],
-        ':parent_camp'  => $data['parent_camp'],
-        ':location'     => $targetLocation,
-        ':remarks'      => $data['remarks'],
-        ':authority_by' => $data['authority_by'],
-        ':uid'          => $_SESSION['user_id'],
-    ]);
-
-    echo json_encode(['success' => true, 'message' => "Visitor added to {$targetLocation}."]);
-    exit;
-}
 
 // 2. Mark visitor out (admin can mark out any camp; user scoped to active camp)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'mark_out') {
     csrf_verify(true);
     header('Content-Type: application/json');
+    if (!$hasVisitorsTable) {
+        echo json_encode(['success' => false, 'message' => 'Visitor module is disabled.']);
+        exit;
+    }
     $id = post_int('id');
 
     if ($id <= 0) {
@@ -146,6 +106,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'mark_
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_visitor') {
     csrf_verify(true);
     header('Content-Type: application/json');
+    if (!$hasVisitorsTable) {
+        echo json_encode(['success' => false, 'message' => 'Visitor module is disabled.']);
+        exit;
+    }
     $id = post_int('id');
 
     if ($id <= 0) {
@@ -392,7 +356,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
 
         if ($code !== $oldCode) {
             $pdo->prepare('UPDATE users SET location = ? WHERE location = ?')->execute([$code, $oldCode]);
-            $pdo->prepare('UPDATE visitors SET location = ? WHERE location = ?')->execute([$code, $oldCode]);
+            if ($hasVisitorsTable) {
+                $pdo->prepare('UPDATE visitors SET location = ? WHERE location = ?')->execute([$code, $oldCode]);
+            }
             if ($oldCode === $currentLocation) {
                 $_SESSION['location'] = $code;
                 $currentLocation      = $code;
@@ -595,6 +561,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'get_m
 }
 
 // ── Fetch visitors (Admin: all camps or selected camp; User: active camp ONLY) ──
+$visitors  = [];
+$counts    = ['total' => 0, 'still_in' => 0, 'checked_out' => 0];
 $search    = trim($_GET['q'] ?? '');
 $status    = $_GET['status'] ?? 'all';   // all | in | out
 if (!in_array($status, ['all', 'in', 'out'], true)) {
@@ -605,63 +573,66 @@ if ($locFilter === '') {
     $locFilter = $isAdmin ? 'ALL' : $currentLocation;
 }
 
-$baseSQL = 'SELECT v.*, u.name AS recorded_by
-            FROM visitors v
-            LEFT JOIN users u ON u.id = v.created_by';
-$where   = [];
-$params  = [];
+if ($hasVisitorsTable) {
 
-if (!$isAdmin || $locFilter !== 'ALL') {
-    $targetLoc          = $isAdmin ? $locFilter : $currentLocation;
-    $where[]            = 'v.location = :location';
-    $params[':location'] = $targetLoc;
-}
+    $baseSQL = 'SELECT v.*, u.name AS recorded_by
+                FROM visitors v
+                LEFT JOIN users u ON u.id = v.created_by';
+    $where   = [];
+    $params  = [];
 
-if ($search !== '') {
-    $where[]       = '(v.svs_no LIKE :q1 OR v.name LIKE :q2 OR v.nic_no LIKE :q3 OR v.parent_camp LIKE :q4 OR v.location LIKE :q5 OR v.authority_by LIKE :q6)';
-    $params[':q1'] = '%' . $search . '%';
-    $params[':q2'] = '%' . $search . '%';
-    $params[':q3'] = '%' . $search . '%';
-    $params[':q4'] = '%' . $search . '%';
-    $params[':q5'] = '%' . $search . '%';
-    $params[':q6'] = '%' . $search . '%';
-}
-if ($status === 'in') {
-    $where[] = 'v.out_datetime IS NULL';
-} elseif ($status === 'out') {
-    $where[] = 'v.out_datetime IS NOT NULL';
-}
+    if (!$isAdmin || $locFilter !== 'ALL') {
+        $targetLoc          = $isAdmin ? $locFilter : $currentLocation;
+        $where[]            = 'v.location = :location';
+        $params[':location'] = $targetLoc;
+    }
 
-$sql  = $baseSQL . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . ' ORDER BY v.id DESC';
-$stmt = $pdo->prepare($sql);
-$stmt->execute($params);
-$visitors = $stmt->fetchAll();
+    if ($search !== '') {
+        $where[]       = '(v.svs_no LIKE :q1 OR v.name LIKE :q2 OR v.nic_no LIKE :q3 OR v.parent_camp LIKE :q4 OR v.location LIKE :q5 OR v.authority_by LIKE :q6)';
+        $params[':q1'] = '%' . $search . '%';
+        $params[':q2'] = '%' . $search . '%';
+        $params[':q3'] = '%' . $search . '%';
+        $params[':q4'] = '%' . $search . '%';
+        $params[':q5'] = '%' . $search . '%';
+        $params[':q6'] = '%' . $search . '%';
+    }
+    if ($status === 'in') {
+        $where[] = 'v.out_datetime IS NULL';
+    } elseif ($status === 'out') {
+        $where[] = 'v.out_datetime IS NOT NULL';
+    }
 
-foreach ($visitors as &$vRow) {
-    $vRow['in_date_fmt']  = date('d M Y', strtotime($vRow['in_datetime']));
-    $vRow['in_time_fmt']  = date('H:i:s', strtotime($vRow['in_datetime']));
-    $vRow['out_date_fmt'] = !empty($vRow['out_datetime']) ? date('d M Y', strtotime($vRow['out_datetime'])) : '';
-    $vRow['out_time_fmt'] = !empty($vRow['out_datetime']) ? date('H:i:s', strtotime($vRow['out_datetime'])) : '';
-}
-unset($vRow);
+    $sql  = $baseSQL . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . ' ORDER BY v.id DESC';
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $visitors = $stmt->fetchAll();
 
-// Summary counts (Admin: all camps or selected camp; User: active camp ONLY)
-if (!$isAdmin || $locFilter !== 'ALL') {
-    $countStmt = $pdo->prepare('SELECT
-        COUNT(*) AS total,
-        COALESCE(SUM(out_datetime IS NULL), 0) AS still_in,
-        COALESCE(SUM(out_datetime IS NOT NULL), 0) AS checked_out
-        FROM visitors
-        WHERE location = ?');
-    $countStmt->execute([$isAdmin ? $locFilter : $currentLocation]);
-} else {
-    $countStmt = $pdo->query('SELECT
-        COUNT(*) AS total,
-        COALESCE(SUM(out_datetime IS NULL), 0) AS still_in,
-        COALESCE(SUM(out_datetime IS NOT NULL), 0) AS checked_out
-        FROM visitors');
+    foreach ($visitors as &$vRow) {
+        $vRow['in_date_fmt']  = date('d M Y', strtotime($vRow['in_datetime']));
+        $vRow['in_time_fmt']  = date('H:i:s', strtotime($vRow['in_datetime']));
+        $vRow['out_date_fmt'] = !empty($vRow['out_datetime']) ? date('d M Y', strtotime($vRow['out_datetime'])) : '';
+        $vRow['out_time_fmt'] = !empty($vRow['out_datetime']) ? date('H:i:s', strtotime($vRow['out_datetime'])) : '';
+    }
+    unset($vRow);
+
+    // Summary counts (Admin: all camps or selected camp; User: active camp ONLY)
+    if (!$isAdmin || $locFilter !== 'ALL') {
+        $countStmt = $pdo->prepare('SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(out_datetime IS NULL), 0) AS still_in,
+            COALESCE(SUM(out_datetime IS NOT NULL), 0) AS checked_out
+            FROM visitors
+            WHERE location = ?');
+        $countStmt->execute([$isAdmin ? $locFilter : $currentLocation]);
+    } else {
+        $countStmt = $pdo->query('SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(out_datetime IS NULL), 0) AS still_in,
+            COALESCE(SUM(out_datetime IS NOT NULL), 0) AS checked_out
+            FROM visitors');
+    }
+    $counts = $countStmt->fetch();
 }
-$counts = $countStmt->fetch();
 
 // Live JSON sync endpoint for auto-updating in/out camp records
 if (($_GET['ajax'] ?? '') === 'visitors') {
@@ -748,9 +719,23 @@ function formatVisitDuration(?string $inDt, ?string $outDt): string
  */
 function buildVisitorReport(PDO $pdo, bool $isAdmin, string $currentLocation, array $input): array
 {
+    global $hasVisitorsTable;
     $loc = $isAdmin ? strtoupper(trim((string)($input['loc'] ?? 'ALL'))) : $currentLocation;
     if ($loc === '') {
         $loc = $isAdmin ? 'ALL' : $currentLocation;
+    }
+    if (!$hasVisitorsTable) {
+        return [
+            'rows'           => [],
+            'summary'        => [
+                'total'       => 0,
+                'still_in'    => 0,
+                'checked_out' => 0,
+            ],
+            'camp_breakdown' => [],
+            'loc_filter'     => $loc,
+            'generated_at'   => date('d M Y, H:i:s'),
+        ];
     }
 
     $status    = $input['status'] ?? 'all';
@@ -1140,19 +1125,6 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
       <!-- Right side controls -->
       <div class="flex items-center gap-3">
 
-        <!-- Add Visitor button -->
-        <button @click="openModal('add')"
-                class="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold
-                       bg-gradient-to-r from-blue-600 to-blue-800 text-white
-                       hover:from-blue-700 hover:to-blue-900
-                       active:scale-95 transition-all shadow-md shadow-blue-900/30">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
-          </svg>
-          <span class="hidden sm:inline">Add Visitor</span>
-          <span class="sm:hidden">Add</span>
-        </button>
-
         <!-- Dark mode toggle -->
         <button @click="toggleDark()"
                 class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-blue-900/40
@@ -1238,7 +1210,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
   <!-- ── LEFT SIDEBAR ── -->
   <aside :class="[
            sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
-           sidebarCollapsed ? 'w-64 lg:w-20' : 'w-64'
+           sidebarCollapsed ? 'w-72 lg:w-20' : 'w-72'
          ]"
          class="fixed top-16 bottom-0 left-0 z-40 lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:z-30 shrink-0
                 bg-white dark:bg-[#071525] border-r border-slate-200 dark:border-blue-900/40
@@ -1304,7 +1276,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
           <?php if ($isAdmin): ?>
             <span x-text="locFilter === 'ALL' ? 'Viewing all camps (In & Out)' : ('Viewing camp ' + locFilter)"></span>
           <?php else: ?>
-            Showing visitors entered at <?= htmlspecialchars($currentLocation) ?>
+            <span>Operating Station: <strong><?= htmlspecialchars($currentLocation) ?></strong></span>
           <?php endif; ?>
         </p>
       </div>
@@ -1317,6 +1289,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
         Navigation
       </p>
 
+      <?php if ($hasVisitorsTable): ?>
       <button @click="activeTab = 'visitors'; sidebarOpen = false"
               title="Visitor Records"
               :class="[
@@ -1337,6 +1310,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
               class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold"
               x-text="counts.total"></span>
       </button>
+      <?php endif; ?>
 
       <!-- Inter-Camp Movements -->
       <button @click="activeTab = 'movements'; sidebarOpen = false; fetchMovements(true)"
@@ -1347,16 +1321,16 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Inter-Camp Movements</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Inter-Camp Movements</span>
         </span>
         <span :class="sidebarCollapsed ? 'lg:hidden' : ''"
-              class="px-2 py-0.5 rounded-full text-xs bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 font-bold"
+              class="px-2 py-0.5 rounded-full text-xs bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 font-bold shrink-0 ml-2"
               x-text="movementCounts.total_active || 0"></span>
       </button>
 
@@ -1369,16 +1343,16 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Accommodation</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Accommodation</span>
         </span>
         <span :class="sidebarCollapsed ? 'lg:hidden' : ''"
-              class="px-2 py-0.5 rounded-full text-xs"
+              class="px-2 py-0.5 rounded-full text-xs shrink-0 ml-2"
               :class="(movementCounts.expired > 0 || movementCounts.expiring_soon > 0) ? 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 font-bold animate-pulse' : 'bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold'"
               x-text="movementCounts.accommodated || 0"></span>
       </button>
@@ -1392,13 +1366,13 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Personnel Inquiry</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Personnel Inquiry</span>
         </span>
       </button>
 
@@ -1410,16 +1384,16 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Report Summary</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Report Summary</span>
         </span>
         <span :class="sidebarCollapsed ? 'lg:hidden' : ''"
-              class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold"
+              class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold shrink-0 ml-2"
               x-text="reportSummary.total"></span>
       </button>
 
@@ -1432,16 +1406,16 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Users &amp; Access</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Users &amp; Access</span>
         </span>
         <span :class="sidebarCollapsed ? 'lg:hidden' : ''"
-              class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold"
+              class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold shrink-0 ml-2"
               x-text="users.length"></span>
       </button>
 
@@ -1453,17 +1427,17 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Camp Locations</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Camp Locations</span>
         </span>
         <span :class="sidebarCollapsed ? 'lg:hidden' : ''"
-              class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold"
+              class="px-2 py-0.5 rounded-full text-xs bg-slate-200/80 dark:bg-blue-950 text-black dark:text-blue-300 font-bold shrink-0 ml-2"
               x-text="locations.length"></span>
       </button>
 
@@ -1475,13 +1449,13 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                   : 'text-black dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-900/20 border-transparent',
                 sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
               ]"
-              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors">
-        <span class="flex items-center gap-2.5">
+              class="w-full flex items-center py-2.5 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap">
+        <span class="flex items-center gap-2.5 min-w-0">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
           </svg>
-          <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Audit Trail</span>
+          <span class="whitespace-nowrap truncate" :class="sidebarCollapsed ? 'lg:hidden' : ''">Audit Trail</span>
         </span>
       </button>
       <?php endif; ?>
@@ -1494,6 +1468,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
 ══════════════════════════════════════════════════════════════ -->
 <main class="flex-1 min-w-0 max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 
+  <?php if ($hasVisitorsTable): ?>
   <!-- ── TAB 1: VISITOR RECORDS ── -->
   <div x-show="activeTab === 'visitors'">
 
@@ -1711,7 +1686,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
       </svg>
       <p class="text-slate-700 dark:text-slate-400 font-semibold">No visitor records found.</p>
       <p class="text-slate-600 dark:text-slate-500 text-sm mt-1"
-         x-text="searchQuery ? 'Try a different search term.' : 'Click &quot;Add Visitor&quot; to register the first entry.'"></p>
+         x-text="searchQuery ? 'Try a different search term.' : 'No visitor records available.'"></p>
     </div>
 
     <div x-show="visitors.length > 0">
@@ -1871,6 +1846,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
     </div>
   </div>
   </div><!-- /activeTab === 'visitors' -->
+  <?php endif; ?>
 
   <!-- ── TAB: INTER-CAMP MOVEMENTS ── -->
   <div x-show="activeTab === 'movements'" x-cloak>
@@ -2067,7 +2043,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                 <!-- Purpose & Authority -->
                 <td class="py-3.5 px-4 max-w-xs">
                   <div class="text-xs text-slate-800 dark:text-slate-200 font-medium truncate" x-text="m.purpose_of_visit" :title="m.purpose_of_visit"></div>
-                  <div class="text-[11px] text-slate-500 truncate" x-text="'Auth: ' + (m.authority_name || '—') + (m.authority_ref ? ' (' + m.authority_ref + ')' : '')"></div>
+                  <div class="text-[11px] text-slate-500 truncate" x-text="'Auth: ' + (m.authority_rank ? m.authority_rank + ' ' : '') + (m.authority_name || '—')"></div>
                 </td>
 
                 <!-- Status Badge -->
@@ -2953,249 +2929,6 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
 </div><!-- /workspace layout -->
 
 <!-- ═══════════════════════════════════════════════════════════
-     ADD VISITOR MODAL
-══════════════════════════════════════════════════════════════ -->
-<div x-show="modal === 'add'" x-cloak
-     class="fixed inset-0 z-[60] flex items-center justify-center p-4 modal-backdrop"
-     @keydown.escape.window="closeModal()"
-     x-transition:enter="transition ease-out duration-200"
-     x-transition:enter-start="opacity-0"
-     x-transition:enter-end="opacity-100">
-
-  <div @click.self="closeModal()"
-       class="absolute inset-0"></div>
-
-  <div class="relative bg-white dark:bg-[#071d35] rounded-2xl shadow-2xl w-full max-w-2xl
-              max-h-[90vh] overflow-y-auto animate-slide-up border border-slate-200 dark:border-blue-900/40"
-       x-transition:enter="transition ease-out duration-250"
-       x-transition:enter-start="opacity-0 scale-95 translate-y-4"
-       x-transition:enter-end="opacity-100 scale-100 translate-y-0">
-
-    <!-- Modal Header -->
-    <div class="sticky top-0 bg-white dark:bg-[#071d35] px-6 pt-6 pb-4
-                border-b border-slate-100 dark:border-blue-900/40 z-10 rounded-t-2xl">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="p-2.5 bg-blue-100 dark:bg-blue-900/40 rounded-xl">
-            <svg class="w-5 h-5 text-blue-600 dark:text-blue-400" fill="none"
-                 stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round"
-                    d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3
-                       20a6 6 0 0112 0v1H3v-1z"/>
-            </svg>
-          </div>
-          <div>
-            <h3 class="text-lg font-bold text-slate-800 dark:text-slate-100">Add New Visitor</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400">
-              In Date &amp; Time will be recorded automatically.
-            </p>
-          </div>
-        </div>
-        <button @click="closeModal()"
-                class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800
-                       text-slate-500 dark:text-slate-400 transition-colors">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor"
-               stroke-width="2.5" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
-          </svg>
-        </button>
-      </div>
-    </div>
-
-    <!-- Modal Body (Form) -->
-    <form @submit.prevent="submitAddVisitor()" class="px-6 py-5">
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
-
-        <!-- SVS No -->
-        <div>
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            SVS No <span class="text-red-500">*</span>
-          </label>
-          <input x-model="form.svs_no" type="text" placeholder="e.g. SVS-2024-001"
-                 required maxlength="40"
-                 class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                        bg-slate-50 dark:bg-blue-950/60
-                        border border-slate-200 dark:border-blue-800/50
-                        text-slate-800 dark:text-slate-100
-                        placeholder-slate-400 dark:placeholder-slate-500
-                        focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
-        </div>
-
-        <!-- Rank -->
-        <div>
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Rank
-          </label>
-          <select x-model="form.rank"
-                  class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                         bg-slate-50 dark:bg-blue-950/60
-                         border border-slate-200 dark:border-blue-800/50
-                         text-slate-800 dark:text-slate-100
-                         focus:outline-none focus:ring-2 focus:ring-blue-500 transition">
-            <option value="">— Select Rank —</option>
-            <?php
-            $ranks = ['AC','LAC','CPL','SGT','FSGT','WO','MWO'];
-            foreach ($ranks as $r) echo "<option value='$r'>$r</option>";
-            ?>
-          </select>
-        </div>
-
-        <!-- Name -->
-        <div class="sm:col-span-2">
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Full Name <span class="text-red-500">*</span>
-          </label>
-          <input x-model="form.name" type="text" placeholder="Full name of visitor"
-                 required maxlength="120"
-                 class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                        bg-slate-50 dark:bg-blue-950/60
-                        border border-slate-200 dark:border-blue-800/50
-                        text-slate-800 dark:text-slate-100
-                        placeholder-slate-400 dark:placeholder-slate-500
-                        focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
-        </div>
-
-        <!-- NIC No -->
-        <div>
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            NIC No
-          </label>
-          <input x-model="form.nic_no" type="text" placeholder="National ID Card No."
-                 maxlength="30"
-                 class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                        bg-slate-50 dark:bg-blue-950/60
-                        border border-slate-200 dark:border-blue-800/50
-                        text-slate-800 dark:text-slate-100
-                        placeholder-slate-400 dark:placeholder-slate-500
-                        focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
-        </div>
-
-        <!-- Parent Camp -->
-        <div>
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Parent Camp
-          </label>
-          <input x-model="form.parent_camp" type="text" placeholder="Home unit / camp"
-                 maxlength="120"
-                 class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                        bg-slate-50 dark:bg-blue-950/60
-                        border border-slate-200 dark:border-blue-800/50
-                        text-slate-800 dark:text-slate-100
-                        placeholder-slate-400 dark:placeholder-slate-500
-                        focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
-        </div>
-
-        <?php if ($isAdmin): ?>
-        <!-- Visited Camp Location (Admin) -->
-        <div class="sm:col-span-2">
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Camp Location (Entry Point)
-          </label>
-          <select x-model="form.location"
-                  class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                         bg-slate-50 dark:bg-blue-950/60
-                         border border-slate-200 dark:border-blue-800/50
-                         text-slate-800 dark:text-slate-100
-                         focus:outline-none focus:ring-2 focus:ring-blue-500 transition">
-            <template x-for="loc in activeLocations()" :key="loc.code">
-              <option :value="loc.code" x-text="loc.name ? loc.code + ' — ' + loc.name : loc.code"></option>
-            </template>
-          </select>
-        </div>
-        <?php endif; ?>
-
-        <!-- Remarks -->
-        <div class="sm:col-span-2">
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Remarks
-          </label>
-          <textarea x-model="form.remarks" rows="3"
-                    placeholder="Purpose of visit, vehicle reg., escort details…"
-                    class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                           bg-slate-50 dark:bg-blue-950/60
-                           border border-slate-200 dark:border-blue-800/50
-                           text-slate-800 dark:text-slate-100
-                           placeholder-slate-400 dark:placeholder-slate-500
-                           focus:outline-none focus:ring-2 focus:ring-blue-500
-                           transition resize-none"></textarea>
-        </div>
-
-        <!-- Authority By -->
-        <div class="sm:col-span-2">
-          <label class="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Authority By
-          </label>
-          <input x-model="form.authority_by" type="text" placeholder="Authorizing officer / authority"
-                 maxlength="120"
-                 class="form-input w-full px-3.5 py-2.5 rounded-xl text-sm
-                        bg-slate-50 dark:bg-blue-950/60
-                        border border-slate-200 dark:border-blue-800/50
-                        text-slate-800 dark:text-slate-100
-                        placeholder-slate-400 dark:placeholder-slate-500
-                        focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
-        </div>
-
-        <!-- Auto-timestamp info -->
-        <div class="sm:col-span-2">
-          <div class="flex items-center gap-2.5 bg-blue-50 dark:bg-blue-900/20
-                      border border-blue-200 dark:border-blue-800/50
-                      rounded-xl px-4 py-3">
-            <svg class="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0" fill="none" stroke="currentColor"
-                 stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round"
-                    d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-            </svg>
-            <p class="text-xs text-blue-800 dark:text-blue-200">
-              <strong>In Date &amp; Time</strong> is automatically set by the database
-              at the moment this record is saved. No manual entry required.
-            </p>
-          </div>
-        </div>
-
-      </div>
-
-      <!-- Error in modal -->
-      <div x-show="formError" x-cloak
-           class="mt-4 flex items-center gap-2 bg-red-50 dark:bg-red-900/20
-                  border border-red-200 dark:border-red-800 rounded-xl px-4 py-3
-                  text-sm text-red-700 dark:text-red-400">
-        <svg class="w-4 h-4 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-          <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0
-            11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"/>
-        </svg>
-        <span x-text="formError"></span>
-      </div>
-
-      <!-- Modal Footer -->
-      <div class="flex justify-end gap-3 mt-6 pt-5
-                  border-t border-slate-100 dark:border-blue-900/30">
-        <button type="button" @click="closeModal()"
-                class="px-5 py-2.5 rounded-xl text-sm font-semibold
-                       bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300
-                       hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
-          Cancel
-        </button>
-        <button type="submit" :disabled="submitting"
-                class="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold
-                       bg-gradient-to-r from-blue-600 to-blue-800 text-white
-                       hover:from-blue-700 hover:to-blue-900
-                       disabled:opacity-50 disabled:cursor-not-allowed
-                       active:scale-95 transition-all shadow-md shadow-blue-900/30">
-          <svg x-show="submitting" class="w-4 h-4 animate-spin" fill="none"
-               viewBox="0 0 24 24">
-            <circle class="opacity-25" cx="12" cy="12" r="10"
-                    stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-          </svg>
-          <span x-text="submitting ? 'Saving…' : 'Save Visitor'"></span>
-        </button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- ═══════════════════════════════════════════════════════════
      CONFIRM MARK OUT MODAL
 ══════════════════════════════════════════════════════════════ -->
 <div x-show="modal === 'markout'" x-cloak
@@ -3718,7 +3451,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
           <span class="text-[10px] text-slate-500">Official Movement Authority</span>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <!-- Officer Rank (Commissioned Officer Ranks) -->
           <div>
             <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-0.5">Officer Rank *</label>
@@ -3744,13 +3477,6 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
             <input type="text" x-model="movementForm.authority_name" placeholder="Authorizing Officer Name"
                    class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
           </div>
-
-          <!-- Signal / Authority Ref -->
-          <div>
-            <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-0.5">Signal / Authority Ref</label>
-            <input type="text" x-model="movementForm.authority_ref" placeholder="Signal / Authority Ref No"
-                   class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
-          </div>
         </div>
       </div>
 
@@ -3768,13 +3494,6 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
         </div>
       </div>
 
-      <!-- Remarks -->
-      <div>
-        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Gate Remarks</label>
-        <input type="text" x-model="movementForm.remarks" placeholder="Optional gate dispatch remarks"
-               class="input-field w-full px-3 py-2 rounded-xl text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
-      </div>
-
       <div x-show="movementError" x-cloak class="p-3 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-medium" x-text="movementError"></div>
 
       <div class="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-blue-900/40">
@@ -3784,10 +3503,6 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
           <span x-show="!submitting">Confirm Dispatch (Origin OUT)</span>
           <span x-show="submitting">Processing Dispatch...</span>
         </button>
-      </div>
-    </form>
-  </div>
-</div>
       </div>
     </form>
   </div>
@@ -4080,7 +3795,7 @@ function varsApp() {
     darkMode: false,
     sidebarOpen: false,
     sidebarCollapsed: false,
-    activeTab: 'visitors',
+    activeTab: 'movements',
 
     // Auth / Location state
     isAdmin: <?= $isAdmin ? 'true' : 'false' ?>,
@@ -4121,11 +3836,8 @@ function varsApp() {
       authority_name: '',
       authority_svs: '',
       authority_rank: '',
-      authority_designation: '',
-      authority_ref: '',
       expected_arrival: '',
-      expected_return: '',
-      remarks: ''
+      expected_return: ''
     },
     personnelRecord: null,
     personnelVerified: false,
@@ -4435,35 +4147,6 @@ function varsApp() {
       this.toast.timer = setTimeout(() => { this.toast.show = false; }, 3800);
     },
 
-    // ── Add Visitor (AJAX) ─────────────────────────────────
-    async submitAddVisitor() {
-      this.formError  = '';
-      this.submitting = true;
-
-      const payload = new FormData();
-      payload.append('action', 'add_visitor');
-      payload.append('_csrf', this.csrf());
-      for (const [k, v] of Object.entries(this.form)) payload.append(k, v);
-
-      try {
-        const res  = await fetch('dashboard.php', { method:'POST', body: payload });
-        const data = await res.json();
-
-        if (data.success) {
-          this.closeModal();
-          this.showToast(data.message, true);
-          await this.fetchVisitors(true);
-        } else {
-          this.formError  = data.message;
-          this.submitting = false;
-          this.showError(data.message, 'Unable to Add Visitor');
-        }
-      } catch (e) {
-        this.formError  = 'Network error. Please try again.';
-        this.submitting = false;
-        this.showError('Network error. Please try again.');
-      }
-    },
 
     // ── Mark Out ───────────────────────────────────────────
     confirmMarkOut(id, name) {
@@ -4908,11 +4591,8 @@ function varsApp() {
         authority_name: '',
         authority_svs: '',
         authority_rank: '',
-        authority_designation: '',
-        authority_ref: '',
         expected_arrival: '',
-        expected_return: '',
-        remarks: ''
+        expected_return: ''
       };
       this.personnelRecord = null;
       this.personnelVerified = false;
