@@ -72,14 +72,71 @@ function generateMovementRef(PDO $pdo): string
 }
 
 /**
- * Quick lookup of registered airman in the personnel master directory.
+ * Quick lookup of registered airman in the authoritative personnel master directory.
+ * Also checks current presence and whether an active conflicting movement exists.
  */
 function lookupPersonnel(PDO $pdo, string $svsNo): ?array
 {
-    $stmt = $pdo->prepare('SELECT * FROM personnel WHERE svs_no = ? LIMIT 1');
+    $svsNo = strtoupper(trim($svsNo));
+    if ($svsNo === '') {
+        return null;
+    }
+
+    // Check exact match in authoritative personnel directory
+    $stmt = $pdo->prepare('SELECT * FROM personnel WHERE svs_no = ? AND is_active = 1 LIMIT 1');
     $stmt->execute([$svsNo]);
     $res = $stmt->fetch();
-    return $res ?: null;
+
+    // If not found and user typed digits without S/ prefix, try S/{digits}
+    if (!$res && strpos($svsNo, '/') === false && preg_match('/^\d+$/', $svsNo)) {
+        $stmt->execute(['S/' . $svsNo]);
+        $res = $stmt->fetch();
+    }
+    // If not found and user typed without slash like S12345
+    if (!$res && preg_match('/^S(\d+)$/', $svsNo, $matches)) {
+        $stmt->execute(['S/' . $matches[1]]);
+        $res = $stmt->fetch();
+    }
+
+    if (!$res) {
+        return null;
+    }
+
+    // Check active conflicting movement
+    $actStmt = $pdo->prepare('
+        SELECT movement_ref, movement_status, origin_camp, destination_camp, actual_out_at, actual_in_at
+        FROM inter_camp_movements 
+        WHERE svs_no = ? AND movement_status NOT IN ("COMPLETED", "CANCELLED")
+        LIMIT 1
+    ');
+    $actStmt->execute([$res['svs_no']]);
+    $activeMovement = $actStmt->fetch();
+
+    $res['has_active_movement'] = (bool)$activeMovement;
+    $res['active_movement']     = $activeMovement ?: null;
+
+    // Calculate current presence
+    if ($activeMovement) {
+        $st = $activeMovement['movement_status'];
+        if ($st === 'DEPARTED_ORIGIN') {
+            $res['current_presence'] = "In Transit: Departed {$activeMovement['origin_camp']} towards {$activeMovement['destination_camp']}";
+            $res['current_camp']     = null; // In transit
+        } elseif ($st === 'ARRIVED_DESTINATION') {
+            $res['current_presence'] = "Present at Host Base: {$activeMovement['destination_camp']}";
+            $res['current_camp']     = $activeMovement['destination_camp'];
+        } elseif ($st === 'DEPARTED_DESTINATION') {
+            $res['current_presence'] = "In Transit: Returning from {$activeMovement['destination_camp']} to {$activeMovement['origin_camp']}";
+            $res['current_camp']     = null; // In transit
+        } else {
+            $res['current_presence'] = "Movement Active ({$st})";
+            $res['current_camp']     = $activeMovement['origin_camp'];
+        }
+    } else {
+        $res['current_presence'] = "Present at Stationed Parent Base: {$res['parent_camp']}";
+        $res['current_camp']     = $res['parent_camp'];
+    }
+
+    return $res;
 }
 
 /**
@@ -87,12 +144,13 @@ function lookupPersonnel(PDO $pdo, string $svsNo): ?array
  */
 function savePersonnel(PDO $pdo, array $data): void
 {
-    $svsNo      = trim($data['svs_no'] ?? '');
-    $rank       = trim($data['rank'] ?? '');
-    $name       = trim($data['name'] ?? '');
-    $nicNo      = trim($data['nic_no'] ?? '');
-    $parentCamp = trim($data['parent_camp'] ?? 'SJP');
-    $contactNo  = trim($data['contact_no'] ?? '');
+    $svsNo        = strtoupper(trim($data['svs_no'] ?? ''));
+    $rank         = trim($data['rank'] ?? '');
+    $name         = trim($data['name'] ?? '');
+    $sectionTrade = trim($data['section_trade'] ?? '');
+    $nicNo        = trim($data['nic_no'] ?? '');
+    $parentCamp   = strtoupper(trim($data['parent_camp'] ?? 'SJP'));
+    $contactNo    = trim($data['contact_no'] ?? '');
 
     if ($svsNo === '') {
         return;
@@ -102,12 +160,13 @@ function savePersonnel(PDO $pdo, array $data): void
     if ($existing) {
         $stmt = $pdo->prepare('
             UPDATE personnel 
-            SET `rank` = ?, name = ?, nic_no = ?, parent_camp = ?, contact_no = ?, updated_at = NOW() 
+            SET `rank` = ?, name = ?, section_trade = ?, nic_no = ?, parent_camp = ?, contact_no = ?, updated_at = NOW() 
             WHERE id = ?
         ');
         $stmt->execute([
             $rank ?: $existing['rank'],
             $name ?: $existing['name'],
+            $sectionTrade ?: ($existing['section_trade'] ?? ''),
             $nicNo ?: $existing['nic_no'],
             $parentCamp ?: $existing['parent_camp'],
             $contactNo ?: $existing['contact_no'],
@@ -115,10 +174,10 @@ function savePersonnel(PDO $pdo, array $data): void
         ]);
     } else {
         $stmt = $pdo->prepare('
-            INSERT INTO personnel (svs_no, `rank`, name, nic_no, parent_camp, contact_no, is_active, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, NOW())
+            INSERT INTO personnel (svs_no, `rank`, name, section_trade, nic_no, parent_camp, contact_no, is_active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, NOW())
         ');
-        $stmt->execute([$svsNo, $rank, $name, $nicNo, $parentCamp, $contactNo]);
+        $stmt->execute([$svsNo, $rank, $name, $sectionTrade, $nicNo, $parentCamp, $contactNo]);
     }
 }
 
@@ -161,6 +220,8 @@ function refreshAccommodationStatuses(PDO $pdo): void
 
 /**
  * Stage A: Register Origin OUT (Departed from Origin Camp).
+ * Strictly validates Service Number against authoritative personnel directory,
+ * enforces presence at origin camp, operator camp boundaries, and duplicate prevention.
  */
 function registerOriginOut(
     PDO $pdo,
@@ -169,79 +230,125 @@ function registerOriginOut(
     string $operatorCamp,
     bool $isAdmin
 ): array {
-    $svsNo        = trim($data['svs_no'] ?? '');
-    $rank         = trim($data['rank'] ?? '');
-    $name         = trim($data['name'] ?? '');
-    $nicNo        = trim($data['nic_no'] ?? '');
-    $originCamp   = strtoupper(trim($data['origin_camp'] ?? ''));
-    $destCamp     = strtoupper(trim($data['destination_camp'] ?? ''));
-    $purpose      = trim($data['purpose_of_visit'] ?? '');
-    $authName     = trim($data['authority_name'] ?? '');
-    $authSvs      = trim($data['authority_svs'] ?? '');
-    $authRank     = trim($data['authority_rank'] ?? '');
-    $authDesig    = trim($data['authority_designation'] ?? '');
-    $authRef      = trim($data['authority_ref'] ?? '');
-    $expArrival   = !empty($data['expected_arrival']) ? date('Y-m-d H:i:s', strtotime($data['expected_arrival'])) : null;
-    $expReturn    = !empty($data['expected_return']) ? date('Y-m-d H:i:s', strtotime($data['expected_return'])) : null;
-    $remarks      = trim($data['remarks'] ?? '');
-
-    if ($svsNo === '' || $name === '' || $originCamp === '' || $destCamp === '' || $purpose === '') {
-        throw new InvalidArgumentException('Please complete all required fields (Service No, Name, Origin Camp, Destination Camp, and Purpose).');
+    $svsNo = strtoupper(trim($data['svs_no'] ?? ''));
+    if ($svsNo === '') {
+        throw new InvalidArgumentException('Please enter the serviceman\'s Service Number.');
     }
 
+    // 1. Authoritative Personnel Retrieval
+    $person = lookupPersonnel($pdo, $svsNo);
+    if (!$person) {
+        throw new RuntimeException("Service Number '{$svsNo}' was not found in the authoritative personnel database. Movement cannot proceed.");
+    }
+
+    $rank         = $person['rank'];
+    $name         = $person['name'];
+    $sectionTrade = $person['section_trade'] ?? '';
+    $parentCamp   = strtoupper($person['parent_camp']);
+    $nicNo        = $person['nic_no'] ?? '';
+
+    // 2. Conflicting Active Movements Check
+    if (!empty($person['has_active_movement'])) {
+        $openMov = $person['active_movement'];
+        throw new RuntimeException("Airman {$svsNo} ({$rank} {$name}) already has an active incomplete journey ({$openMov['movement_ref']} - Status: {$openMov['movement_status']}). Multiple conflicting active movements are not permitted.");
+    }
+
+    // 3. Automatic Operator Camp Identification & Permission Guard
+    // The operator's camp is automatically identified from session.
+    // Non-admin operators cannot change or select the originating camp.
+    $operatorCamp = strtoupper(trim($operatorCamp));
+    if ($isAdmin && !empty($data['origin_camp'])) {
+        $originCamp = strtoupper(trim($data['origin_camp']));
+    } else {
+        $originCamp = $operatorCamp;
+    }
+
+    // 4. Serviceman Current Presence Validation
+    // Serviceman must be currently stationed/present at the originating camp.
+    if ($person['current_camp'] === null || strtoupper($person['current_camp']) !== $originCamp) {
+        $presentAt = $person['current_camp'] ?: $parentCamp;
+        throw new SecurityException("Airman {$svsNo} ({$rank} {$name}) is currently stationed / present at {$presentAt}. An Origin OUT transaction cannot be dispatched from {$originCamp}.");
+    }
+
+    // 5. Destination Camp Validation
+    $destCamp = strtoupper(trim($data['destination_camp'] ?? ''));
+    if ($destCamp === '') {
+        throw new InvalidArgumentException('Please select an intended destination base.');
+    }
     if ($originCamp === $destCamp) {
         throw new InvalidArgumentException('Destination Camp must be different from Origin Camp.');
     }
 
-    if (!$isAdmin && $originCamp !== strtoupper($operatorCamp)) {
-        throw new SecurityException('You can only dispatch servicemen whose journey departs from your assigned camp (' . $operatorCamp . ').');
+    // Verify destination camp exists in active locations
+    $locCheck = $pdo->prepare('SELECT code, name FROM locations WHERE code = ? AND is_active = 1 LIMIT 1');
+    $locCheck->execute([$destCamp]);
+    if (!$locCheck->fetch()) {
+        throw new InvalidArgumentException("Selected destination camp '{$destCamp}' is not a valid active SLAF location.");
     }
 
-    // Check for an active open movement for this serviceman
-    $activeCheck = $pdo->prepare("
-        SELECT movement_ref, movement_status, origin_camp, destination_camp 
-        FROM inter_camp_movements 
-        WHERE svs_no = ? AND movement_status NOT IN ('COMPLETED', 'CANCELLED')
-        LIMIT 1
-    ");
-    $activeCheck->execute([$svsNo]);
-    $openMov = $activeCheck->fetch();
-    if ($openMov) {
-        throw new RuntimeException("Airman {$svsNo} already has an active incomplete journey ({$openMov['movement_ref']} - {$openMov['movement_status']}). Must be returned or closed before starting a new movement.");
+    // 6. Movement Reason & Purpose
+    $predefinedReason = trim($data['predefined_reason'] ?? $data['movement_reason'] ?? '');
+    $purposeInput     = trim($data['purpose_of_visit'] ?? '');
+    if ($purposeInput === '' && $predefinedReason !== '') {
+        $purpose = $predefinedReason;
+    } elseif ($purposeInput !== '' && $predefinedReason !== '' && stripos($purposeInput, $predefinedReason) === false) {
+        $purpose = "{$predefinedReason} - {$purposeInput}";
+    } else {
+        $purpose = $purposeInput ?: $predefinedReason;
     }
+
+    if ($purpose === '') {
+        throw new InvalidArgumentException('Please select or specify a valid movement reason / purpose of visit.');
+    }
+
+    // 7. Authorizing Officer Details
+    $authRank  = trim($data['authority_rank'] ?? '');
+    $authName  = trim($data['authority_name'] ?? '');
+    $authSvs   = trim($data['authority_svs'] ?? '');
+    $authDesig = trim($data['authority_designation'] ?? '');
+    $authRef   = trim($data['authority_ref'] ?? '');
+
+    $expArrival = !empty($data['expected_arrival']) ? date('Y-m-d H:i:s', strtotime($data['expected_arrival'])) : null;
+    $expReturn  = !empty($data['expected_return']) ? date('Y-m-d H:i:s', strtotime($data['expected_return'])) : null;
+    $remarks    = trim($data['remarks'] ?? '');
 
     $pdo->beginTransaction();
     try {
-        // Auto-save airman to personnel directory
-        savePersonnel($pdo, [
-            'svs_no'      => $svsNo,
-            'rank'        => $rank,
-            'name'        => $name,
-            'nic_no'      => $nicNo,
-            'parent_camp' => $originCamp
-        ]);
+        // Prevent rapid duplicate transactions (same airman, origin, dest within 60s)
+        $dupCheck = $pdo->prepare('
+            SELECT id, movement_ref 
+            FROM inter_camp_movements 
+            WHERE svs_no = ? AND origin_camp = ? AND destination_camp = ? 
+              AND created_at >= DATE_SUB(NOW(), INTERVAL 60 SECOND)
+            LIMIT 1
+        ');
+        $dupCheck->execute([$svsNo, $originCamp, $destCamp]);
+        $dup = $dupCheck->fetch();
+        if ($dup) {
+            throw new RuntimeException("A duplicate movement registration for serviceman {$svsNo} was recently processed ({$dup['movement_ref']}).");
+        }
 
         $movementRef = generateMovementRef($pdo);
 
         $stmt = $pdo->prepare('
             INSERT INTO inter_camp_movements (
-                movement_ref, svs_no, `rank`, name, nic_no, origin_camp, destination_camp,
-                purpose_of_visit, authority_name, authority_svs, authority_rank, authority_designation, authority_ref,
+                movement_ref, svs_no, `rank`, name, section_trade, nic_no, origin_camp, destination_camp,
+                movement_reason, purpose_of_visit, authority_name, authority_svs, authority_rank, authority_designation, authority_ref,
                 movement_status, expected_arrival, expected_return, actual_out_at, created_by, created_at
             ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?,
                 "DEPARTED_ORIGIN", ?, ?, NOW(), ?, NOW()
             )
         ');
         $stmt->execute([
-            $movementRef, $svsNo, $rank, $name, $nicNo, $originCamp, $destCamp,
-            $purpose, $authName, $authSvs, $authRank, $authDesig, $authRef,
+            $movementRef, $svsNo, $rank, $name, $sectionTrade, $nicNo, $originCamp, $destCamp,
+            $predefinedReason ?: $purpose, $purpose, $authName, $authSvs, $authRank, $authDesig, $authRef,
             $expArrival, $expReturn, $userId
         ]);
         $movementId = (int)$pdo->lastInsertId();
 
-        // Record Stage A event in immutable log
+        // Record Stage A event in immutable event stream
         $evt = $pdo->prepare('
             INSERT INTO movement_events (movement_id, movement_ref, event_type, camp_code, operator_id, event_time, remarks, ip_address)
             VALUES (?, ?, "ORIGIN_OUT", ?, ?, NOW(), ?, ?)
@@ -251,23 +358,34 @@ function registerOriginOut(
             $movementRef,
             $originCamp,
             $userId,
-            $remarks ?: 'Serviceman checked OUT from Origin base.',
+            $remarks ?: "Serviceman dispatched from {$originCamp} to {$destCamp} by operator (Camp: {$operatorCamp}).",
             $_SERVER['REMOTE_ADDR'] ?? ''
         ]);
 
         auditLog($pdo, 'ORIGIN_OUT', 'inter_camp_movements', (string)$movementId, $movementRef, [
             'svs_no'           => $svsNo,
+            'rank'             => $rank,
+            'name'             => $name,
+            'section_trade'    => $sectionTrade,
             'origin_camp'      => $originCamp,
             'destination_camp' => $destCamp,
-            'purpose'          => $purpose
+            'reason'           => $purpose,
+            'authority_rank'   => $authRank,
+            'authority_name'   => $authName,
+            'authority_svs'    => $authSvs,
+            'authority_ref'    => $authRef,
         ]);
 
         $pdo->commit();
 
         return [
-            'movement_id'  => $movementId,
-            'movement_ref' => $movementRef,
-            'status'       => 'DEPARTED_ORIGIN'
+            'movement_id'   => $movementId,
+            'movement_ref'  => $movementRef,
+            'status'        => 'DEPARTED_ORIGIN',
+            'svs_no'        => $svsNo,
+            'rank'          => $rank,
+            'name'          => $name,
+            'section_trade' => $sectionTrade,
         ];
     } catch (Exception $e) {
         $pdo->rollBack();

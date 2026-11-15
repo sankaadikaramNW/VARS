@@ -187,6 +187,96 @@ function ensureSchema(PDO $pdo): void
             }
         }
     }
+
+    // 5. Authoritative Personnel & Trade Columns Migration
+    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+    if (in_array('personnel', $tables, true)) {
+        $pCols = $pdo->query('SHOW COLUMNS FROM personnel')->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('section_trade', $pCols, true)) {
+            $pdo->exec("ALTER TABLE personnel ADD COLUMN section_trade VARCHAR(100) NOT NULL DEFAULT '' AFTER name");
+        }
+    }
+    if (in_array('inter_camp_movements', $tables, true)) {
+        $mCols = $pdo->query('SHOW COLUMNS FROM inter_camp_movements')->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('section_trade', $mCols, true)) {
+            $pdo->exec("ALTER TABLE inter_camp_movements ADD COLUMN section_trade VARCHAR(100) NOT NULL DEFAULT '' AFTER name");
+        }
+        if (!in_array('movement_reason', $mCols, true)) {
+            $pdo->exec("ALTER TABLE inter_camp_movements ADD COLUMN movement_reason VARCHAR(120) NOT NULL DEFAULT '' AFTER destination_camp");
+        }
+    }
+
+    // Seed authoritative SLAF personnel if directory is empty or minimal
+    $pCount = (int)$pdo->query('SELECT COUNT(*) FROM personnel')->fetchColumn();
+    if ($pCount < 5) {
+        $migration002 = __DIR__ . '/migrations/002_authoritative_personnel_schema.sql';
+        if (is_file($migration002)) {
+            $sql002 = file_get_contents($migration002);
+            $stmts = array_filter(array_map('trim', explode(';', $sql002)));
+            foreach ($stmts as $s) {
+                if (!empty($s)) {
+                    try {
+                        $pdo->exec($s);
+                    } catch (Exception $e) {
+                        // ignore idempotent duplicate errors
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * SLAF Commissioned Officer Ranks in order of rank hierarchy.
+ */
+function getCommissionedOfficerRanks(): array
+{
+    return [
+        'Plt Off'  => 'Plt Off — Pilot Officer',
+        'Fg Off'   => 'Fg Off — Flying Officer',
+        'Flt Lt'   => 'Flt Lt — Flight Lieutenant',
+        'Sqn Ldr'  => 'Sqn Ldr — Squadron Leader',
+        'Wg Cdr'   => 'Wg Cdr — Wing Commander',
+        'Gp Capt'  => 'Gp Capt — Group Captain',
+        'Air Cdre' => 'Air Cdre — Air Commodore',
+        'AVM'      => 'AVM — Air Vice Marshal',
+        'Air Mshl' => 'Air Mshl — Air Marshal',
+        'ACM'      => 'ACM — Air Chief Marshal',
+    ];
+}
+
+/**
+ * SLAF Other Ranks (Airmen) in order of rank hierarchy.
+ */
+function getAirmenRanks(): array
+{
+    return [
+        'AC'   => 'AC — Aircraftman',
+        'LAC'  => 'LAC — Leading Aircraftman',
+        'CPL'  => 'CPL — Corporal',
+        'SGT'  => 'SGT — Sergeant',
+        'FSGT' => 'FSGT — Flight Sergeant',
+        'WO'   => 'WO — Warrant Officer',
+        'MWO'  => 'MWO — Master Warrant Officer',
+    ];
+}
+
+/**
+ * Predefined movement reasons for SLAF inter-camp operations.
+ */
+function getPredefinedMovementReasons(): array
+{
+    return [
+        'Official Duty / Deployment',
+        'Routine Transit / Inter-Camp Travel',
+        'Court Martial / Summary Trial Witness',
+        'Medical Examination / Hospital Referral',
+        'Training Course / Workshop / Examination',
+        'Sports / Drill / Regimental Parade',
+        'Technical Support / Aircraft Maintenance',
+        'Administrative Clearance / Board of Inquiry',
+        'Other Official Duty (Specify Below)',
+    ];
 }
 
 /**

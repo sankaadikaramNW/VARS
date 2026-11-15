@@ -488,6 +488,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'looku
     header('Content-Type: application/json');
     $svsNo = post_str('svs_no', 40);
     $person = lookupPersonnel($pdo, $svsNo);
+    if (!$person) {
+        echo json_encode([
+            'success'   => false,
+            'message'   => "Service Number '{$svsNo}' was not found in the authoritative personnel database.",
+            'personnel' => null,
+        ]);
+        exit;
+    }
     echo json_encode(['success' => true, 'personnel' => $person]);
     exit;
 }
@@ -3534,7 +3542,7 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
      INTER-CAMP MOVEMENT MODALS
 ══════════════════════════════════════════════════════════════ -->
 
-<!-- 1. Origin OUT Modal -->
+<!-- 1. Origin OUT Modal (Service Number-Based Identification & SLAF Commissioned Officer Authority) -->
 <div x-show="modal === 'addMovement'" x-cloak
      class="fixed inset-0 z-[60] flex items-center justify-center p-4 modal-backdrop"
      @keydown.escape.window="closeModal()">
@@ -3542,9 +3550,16 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
   <div class="relative bg-white dark:bg-[#071d35] rounded-2xl shadow-2xl w-full max-w-2xl p-6 sm:p-7
               animate-slide-up border border-slate-200 dark:border-blue-900/40 max-h-[90vh] overflow-y-auto">
     <div class="flex items-center justify-between mb-5">
-      <div>
-        <h4 class="text-xl font-black text-black dark:text-slate-100">Register Movement (Origin OUT)</h4>
-        <p class="text-xs text-slate-600 dark:text-slate-400">Dispatch airman on official visit to another SLAF base.</p>
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 flex items-center justify-center font-bold">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+          </svg>
+        </div>
+        <div>
+          <h4 class="text-xl font-black text-black dark:text-slate-100">Register Movement (Origin OUT)</h4>
+          <p class="text-xs text-slate-600 dark:text-slate-400">Service Number-based serviceman registration and inter-camp dispatch.</p>
+        </div>
       </div>
       <button @click="closeModal()" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
@@ -3554,63 +3569,109 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
     </div>
 
     <form @submit.prevent="submitAddMovement()" class="space-y-4">
-      <!-- Airman Lookup / Info -->
+      <!-- 1. Serviceman Identification & Automatic Personnel Retrieval -->
       <div class="p-4 rounded-xl bg-slate-50 dark:bg-blue-950/40 border border-slate-200 dark:border-blue-900/50 space-y-3">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <!-- SVS No -->
-          <div>
-            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
-              Service Number *
-            </label>
+        <div>
+          <label class="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase mb-1">
+            Serviceman Service Number *
+          </label>
+          <div class="relative flex items-center">
             <input type="text" x-model="movementForm.svs_no"
                    @input.debounce.300ms="checkPersonnelLookup()"
+                   @keydown.enter.prevent="checkPersonnelLookup(true)"
                    required placeholder="e.g. S/12345"
-                   class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60 uppercase" />
+                   class="input-field w-full px-3.5 py-2.5 rounded-xl text-sm font-bold text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-blue-400 dark:border-blue-700 uppercase tracking-wide focus:ring-2 focus:ring-blue-500 pr-24" />
+            <button type="button" @click="checkPersonnelLookup(true)"
+                    class="absolute right-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition-all disabled:opacity-50">
+              <span x-show="!personnelLoading">Verify</span>
+              <span x-show="personnelLoading">Checking...</span>
+            </button>
           </div>
-
-          <!-- Rank -->
-          <div>
-            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Rank *</label>
-            <select x-model="movementForm.rank" required
-                    class="input-field w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60">
-              <option value="">— Select Rank —</option>
-              <?php
-              $ranks = ['AC','LAC','CPL','SGT','FSGT','WO','MWO','Plt Off','Fg Off','Flt Lt','Sqn Ldr','Wg Cdr','Gp Capt','Air Cdre','AVM'];
-              foreach ($ranks as $r) echo "<option value='$r'>$r</option>";
-              ?>
-            </select>
-          </div>
-
-          <!-- NIC No -->
-          <div>
-            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">NIC No</label>
-            <input type="text" x-model="movementForm.nic_no" placeholder="e.g. 199012345678"
-                   class="input-field w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
-          </div>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            Enter the serviceman's Service Number. Rank, Name, Section / Trade, and Parent Camp will automatically load from authoritative SLAF database.
+          </p>
         </div>
 
-        <!-- Name -->
-        <div>
-          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Full Name *</label>
-          <input type="text" x-model="movementForm.name" required placeholder="Enter airman's full name"
-                 class="input-field w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
+        <!-- Verification Error Banner -->
+        <div x-show="personnelLookupError" x-cloak
+             class="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-semibold flex items-start gap-2">
+          <svg class="w-4 h-4 text-red-600 mt-0.5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
+            <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
+          </svg>
+          <span x-text="personnelLookupError"></span>
+        </div>
+
+        <!-- Read-Only Personnel Information Card (Modifications strictly disallowed) -->
+        <div x-show="personnelVerified && personnelRecord" x-cloak
+             class="p-3.5 rounded-xl bg-white dark:bg-[#071d35] border border-emerald-300 dark:border-emerald-800/60 shadow-sm space-y-3">
+          <div class="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-blue-900/40">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
+              <svg class="w-3.5 h-3.5 text-emerald-600" fill="currentColor" viewBox="0 0 20 20">
+                <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
+              </svg>
+              Authoritative Personnel Record (Read-Only)
+            </span>
+            <span class="text-[11px] font-mono text-slate-500" x-text="'SVS: ' + (personnelRecord?.svs_no || '')"></span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <!-- Rank (Read Only) -->
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-0.5">Rank</label>
+              <input type="text" :value="personnelRecord?.rank || '—'" readonly tabindex="-1"
+                     class="w-full px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-900/70 text-slate-900 dark:text-white border border-slate-200 dark:border-blue-900/40 cursor-not-allowed select-none" />
+            </div>
+
+            <!-- Full Name (Read Only) -->
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-0.5">Full Name</label>
+              <input type="text" :value="personnelRecord?.name || '—'" readonly tabindex="-1"
+                     class="w-full px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-900/70 text-slate-900 dark:text-white border border-slate-200 dark:border-blue-900/40 cursor-not-allowed select-none truncate" />
+            </div>
+
+            <!-- Section / Trade (Read Only) -->
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-0.5">Section / Trade</label>
+              <input type="text" :value="personnelRecord?.section_trade || 'General Duty'" readonly tabindex="-1"
+                     class="w-full px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/50 cursor-not-allowed select-none truncate" />
+            </div>
+
+            <!-- Parent Camp (Read Only) -->
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-0.5">Parent Camp</label>
+              <input type="text" :value="personnelRecord?.parent_camp || '—'" readonly tabindex="-1"
+                     class="w-full px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-900/70 text-slate-900 dark:text-white border border-slate-200 dark:border-blue-900/40 cursor-not-allowed select-none" />
+            </div>
+          </div>
+
+          <div class="pt-1 flex items-center justify-between text-[11px] border-t border-slate-100 dark:border-blue-900/40">
+            <span class="text-slate-500">Current Presence Status:</span>
+            <span class="font-bold text-emerald-600 dark:text-emerald-400" x-text="personnelRecord?.current_presence || 'Present at Parent Base'"></span>
+          </div>
         </div>
       </div>
 
-      <!-- Route: Origin & Destination -->
+      <!-- 2. Route: Origin (Automatic Operator Camp Identification) & Destination -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <!-- Origin (Locked to authenticated operator's assigned base) -->
         <div>
-          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Origin (Parent Base) *</label>
-          <select x-model="movementForm.origin_camp" required :disabled="!isAdmin"
-                  class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60">
-            <template x-for="loc in activeLocations" :key="loc.code">
-              <option :value="loc.code" x-text="loc.code + ' — ' + (loc.name || loc.code)"></option>
-            </template>
-          </select>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
+            Origin Base (Operator Assigned Station) *
+          </label>
+          <div class="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-blue-950/60 border border-slate-300 dark:border-blue-800/60">
+            <svg class="w-4 h-4 text-blue-600 shrink-0" fill="currentColor" viewBox="0 0 20 20">
+              <path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/>
+            </svg>
+            <span x-text="movementForm.origin_camp + ' — Identified from Operator Session'"></span>
+          </div>
+          <p class="text-[10px] text-slate-500 mt-0.5">Origin camp is automatically identified and locked to your station.</p>
         </div>
 
+        <!-- Destination Base -->
         <div>
-          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Destination Base *</label>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
+            Destination Base *
+          </label>
           <select x-model="movementForm.destination_camp" required
                   class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold text-blue-700 dark:text-blue-400 bg-white dark:bg-[#071d35] border border-blue-400 dark:border-blue-700">
             <option value="">— Select Destination Base —</option>
@@ -3618,30 +3679,82 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
               <option :value="loc.code" x-text="loc.code + ' — ' + (loc.name || loc.code)" :disabled="loc.code === movementForm.origin_camp"></option>
             </template>
           </select>
+          <p class="text-[10px] text-slate-500 mt-0.5">Select destination base where airman will report.</p>
         </div>
       </div>
 
-      <!-- Purpose of Visit -->
-      <div>
-        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Purpose of Visit *</label>
-        <textarea x-model="movementForm.purpose_of_visit" required rows="2" placeholder="Official duty, court martial witness, transit, sports, etc."
-                  class="input-field w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60"></textarea>
+      <!-- 3. Movement Reason (Predefined Options + Description) -->
+      <div class="space-y-2">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
+              Movement Reason (Predefined) *
+            </label>
+            <select x-model="movementForm.predefined_reason" @change="onPredefinedReasonChange()"
+                    class="input-field w-full px-3 py-2 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60">
+              <option value="">— Select Predefined Reason —</option>
+              <?php foreach (getPredefinedMovementReasons() as $reason): ?>
+                <option value="<?= htmlspecialchars($reason) ?>"><?= htmlspecialchars($reason) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
+              Purpose / Reason Description *
+            </label>
+            <input type="text" x-model="movementForm.purpose_of_visit" required
+                   placeholder="e.g. Parade, Court Witness, Technical Support"
+                   class="input-field w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-900 dark:text-white bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
+          </div>
+        </div>
       </div>
 
-      <!-- Authority Details -->
+      <!-- 4. Authorizing Officer Details (SLAF Commissioned Officer Ranks) -->
       <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-blue-950/30 border border-slate-200 dark:border-blue-900/50 space-y-2.5">
-        <p class="text-[11px] font-bold text-slate-600 dark:text-blue-300/80 uppercase tracking-wider">Authorizing Officer Details</p>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <input type="text" x-model="movementForm.authority_name" placeholder="Officer Name"
-                 class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
-          <input type="text" x-model="movementForm.authority_rank" placeholder="Officer Rank"
-                 class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
-          <input type="text" x-model="movementForm.authority_ref" placeholder="Signal / Authority Ref No"
-                 class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
+        <div class="flex items-center justify-between">
+          <p class="text-[11px] font-bold text-slate-700 dark:text-blue-300 uppercase tracking-wider">
+            Authorizing Officer Details (SLAF Commissioned Officers)
+          </p>
+          <span class="text-[10px] text-slate-500">Official Movement Authority</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <!-- Officer Rank (Commissioned Officer Ranks) -->
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-0.5">Officer Rank *</label>
+            <select x-model="movementForm.authority_rank" required
+                    class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60 font-semibold text-slate-900 dark:text-white">
+              <option value="">— Select Rank —</option>
+              <?php foreach (getCommissionedOfficerRanks() as $rCode => $rName): ?>
+                <option value="<?= htmlspecialchars($rCode) ?>"><?= htmlspecialchars($rName) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+
+          <!-- Officer SVS No -->
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-0.5">Officer Service No</label>
+            <input type="text" x-model="movementForm.authority_svs" placeholder="e.g. 03717"
+                   class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60 font-mono" />
+          </div>
+
+          <!-- Officer Full Name -->
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-0.5">Officer Full Name</label>
+            <input type="text" x-model="movementForm.authority_name" placeholder="Authorizing Officer Name"
+                   class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
+          </div>
+
+          <!-- Signal / Authority Ref -->
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-0.5">Signal / Authority Ref</label>
+            <input type="text" x-model="movementForm.authority_ref" placeholder="Signal / Authority Ref No"
+                   class="input-field w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
+          </div>
         </div>
       </div>
 
-      <!-- Expected Arrival / Return -->
+      <!-- 5. Expected Arrival / Return (Optional Travel Planning) -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Expected Arrival at Destination</label>
@@ -3657,8 +3770,8 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
 
       <!-- Remarks -->
       <div>
-        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Remarks</label>
-        <input type="text" x-model="movementForm.remarks" placeholder="Optional gate remarks"
+        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Gate Remarks</label>
+        <input type="text" x-model="movementForm.remarks" placeholder="Optional gate dispatch remarks"
                class="input-field w-full px-3 py-2 rounded-xl text-xs bg-white dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
       </div>
 
@@ -3666,10 +3779,15 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
 
       <div class="flex justify-end gap-3 pt-3 border-t border-slate-100 dark:border-blue-900/40">
         <button type="button" @click="closeModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100">Cancel</button>
-        <button type="submit" :disabled="submitting"
-                class="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-blue-800 hover:from-blue-700 hover:to-blue-900 shadow-md disabled:opacity-50">
-          Confirm Dispatch (Origin OUT)
+        <button type="submit" :disabled="submitting || !personnelVerified"
+                class="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-blue-800 hover:from-blue-700 hover:to-blue-900 shadow-md disabled:opacity-50 disabled:cursor-not-allowed">
+          <span x-show="!submitting">Confirm Dispatch (Origin OUT)</span>
+          <span x-show="submitting">Processing Dispatch...</span>
         </button>
+      </div>
+    </form>
+  </div>
+</div>
       </div>
     </form>
   </div>
@@ -3875,9 +3993,14 @@ $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $i
                    class="input-field w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
           </div>
           <div>
-            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Officer Rank</label>
-            <input type="text" x-model="extendForm.authorized_by_rank" placeholder="e.g. Wg Cdr"
-                   class="input-field w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60" />
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">Officer Rank *</label>
+            <select x-model="extendForm.authorized_by_rank" required
+                    class="input-field w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#071d35] border border-slate-300 dark:border-blue-800/60 font-semibold text-slate-900 dark:text-white">
+              <option value="">— Select Officer Rank —</option>
+              <?php foreach (getCommissionedOfficerRanks() as $rCode => $rName): ?>
+                <option value="<?= htmlspecialchars($rCode) ?>"><?= htmlspecialchars($rName) ?></option>
+              <?php endforeach; ?>
+            </select>
           </div>
         </div>
 
@@ -3987,9 +4110,13 @@ function varsApp() {
       svs_no: '',
       rank: '',
       name: '',
+      section_trade: '',
+      parent_camp: '',
       nic_no: '',
       origin_camp: '',
       destination_camp: '',
+      predefined_reason: '',
+      movement_reason: '',
       purpose_of_visit: '',
       authority_name: '',
       authority_svs: '',
@@ -4000,6 +4127,10 @@ function varsApp() {
       expected_return: '',
       remarks: ''
     },
+    personnelRecord: null,
+    personnelVerified: false,
+    personnelLoading: false,
+    personnelLookupError: '',
     movementError: '',
     activeTargetMovement: null,
     activeTargetAccom: null,
@@ -4695,9 +4826,18 @@ function varsApp() {
       }
     },
 
-    async checkPersonnelLookup() {
+    async checkPersonnelLookup(force = false) {
       const svs = (this.movementForm.svs_no || '').trim();
-      if (svs.length < 3) return;
+      if (!svs || svs.length < 2) {
+        this.personnelRecord = null;
+        this.personnelVerified = false;
+        this.personnelLookupError = '';
+        return;
+      }
+
+      this.personnelLoading = true;
+      this.personnelLookupError = '';
+
       const payload = new FormData();
       payload.append('_csrf', this.csrf());
       payload.append('action', 'lookup_personnel');
@@ -4706,14 +4846,49 @@ function varsApp() {
       try {
         const res = await fetch('dashboard.php', { method: 'POST', body: payload });
         const data = await res.json();
+        this.personnelLoading = false;
+
         if (data.success && data.personnel) {
           const p = data.personnel;
-          if (p.rank && !this.movementForm.rank) this.movementForm.rank = p.rank;
-          if (p.name && !this.movementForm.name) this.movementForm.name = p.name;
-          if (p.nic_no && !this.movementForm.nic_no) this.movementForm.nic_no = p.nic_no;
-          if (p.parent_camp && !this.isAdmin) this.movementForm.origin_camp = p.parent_camp;
+          this.personnelRecord = p;
+          this.movementForm.svs_no = p.svs_no;
+          this.movementForm.rank = p.rank;
+          this.movementForm.name = p.name;
+          this.movementForm.section_trade = p.section_trade || '';
+          this.movementForm.parent_camp = p.parent_camp;
+          this.movementForm.nic_no = p.nic_no || '';
+
+          if (!this.isAdmin) {
+            this.movementForm.origin_camp = this.currentLocation;
+          }
+
+          if (p.has_active_movement) {
+            this.personnelLookupError = 'Airman ' + p.svs_no + ' (' + p.rank + ' ' + p.name + ') already has an active incomplete journey (' + p.active_movement.movement_ref + ' - Status: ' + p.active_movement.movement_status + '). Multiple conflicting active movements are not permitted.';
+            this.personnelVerified = false;
+          } else if (!this.isAdmin && p.parent_camp !== this.currentLocation) {
+            this.personnelLookupError = 'Airman ' + p.svs_no + ' (' + p.rank + ' ' + p.name + ') is currently stationed at ' + p.parent_camp + '. Origin OUT cannot be dispatched from your base (' + this.currentLocation + ').';
+            this.personnelVerified = false;
+          } else {
+            this.personnelVerified = true;
+            this.personnelLookupError = '';
+          }
+        } else {
+          this.personnelRecord = null;
+          this.personnelVerified = false;
+          this.personnelLookupError = data.message || "Service Number '" + svs + "' was not found in authoritative personnel database.";
         }
-      } catch (e) {}
+      } catch (e) {
+        this.personnelLoading = false;
+        this.personnelLookupError = 'Error connecting to personnel database.';
+      }
+    },
+
+    onPredefinedReasonChange() {
+      const sel = this.movementForm.predefined_reason;
+      if (!sel || sel === 'Other Official Duty (Specify Below)') return;
+      if (!this.movementForm.purpose_of_visit) {
+        this.movementForm.purpose_of_visit = sel;
+      }
     },
 
     openAddMovementModal() {
@@ -4722,9 +4897,13 @@ function varsApp() {
         svs_no: '',
         rank: '',
         name: '',
+        section_trade: '',
+        parent_camp: '',
         nic_no: '',
         origin_camp: defLoc,
         destination_camp: '',
+        predefined_reason: '',
+        movement_reason: '',
         purpose_of_visit: '',
         authority_name: '',
         authority_svs: '',
@@ -4735,6 +4914,10 @@ function varsApp() {
         expected_return: '',
         remarks: ''
       };
+      this.personnelRecord = null;
+      this.personnelVerified = false;
+      this.personnelLoading = false;
+      this.personnelLookupError = '';
       this.movementError = '';
       this.submitting = false;
       this.openModal('addMovement');
@@ -4742,6 +4925,10 @@ function varsApp() {
 
     async submitAddMovement() {
       this.movementError = '';
+      if (!this.personnelVerified) {
+        this.movementError = 'Please enter and verify a valid Service Number first.';
+        return;
+      }
       this.submitting = true;
       const payload = new FormData();
       payload.append('_csrf', this.csrf());

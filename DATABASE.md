@@ -64,6 +64,7 @@ Fast gate lookup directory for servicemen.
 - `svs_no` VARCHAR(40) UNIQUE NOT NULL
 - `` `rank` `` VARCHAR(60) NOT NULL DEFAULT ''
 - `name` VARCHAR(120) NOT NULL DEFAULT ''
+- `section_trade` VARCHAR(100) NOT NULL DEFAULT ''
 - `nic_no` VARCHAR(30) NOT NULL DEFAULT ''
 - `parent_camp` VARCHAR(60) NOT NULL DEFAULT 'SJP'
 - `contact_no` VARCHAR(40) NOT NULL DEFAULT ''
@@ -78,9 +79,11 @@ Core lifecycle record for inter-camp travel.
 - `svs_no` VARCHAR(40) NOT NULL
 - `` `rank` `` VARCHAR(60) NOT NULL DEFAULT ''
 - `name` VARCHAR(120) NOT NULL DEFAULT ''
+- `section_trade` VARCHAR(100) NOT NULL DEFAULT ''
 - `nic_no` VARCHAR(30) NOT NULL DEFAULT ''
 - `origin_camp` VARCHAR(60) NOT NULL
 - `destination_camp` VARCHAR(60) NOT NULL
+- `movement_reason` VARCHAR(120) NOT NULL DEFAULT ''
 - `purpose_of_visit` TEXT NOT NULL
 - `authority_name` VARCHAR(120) NOT NULL DEFAULT ''
 - `authority_svs` VARCHAR(40) NOT NULL DEFAULT ''

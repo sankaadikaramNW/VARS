@@ -1,9 +1,9 @@
 # Testing & Verification Report
-## Inter-Camp Personnel Movement & Temporary Accommodation Enhancement
+## Service Number-Based Registration & Commissioned Officer Authority Enhancement
 
-**Date:** 13 November 2026  
+**Date:** 15 November 2026  
 **Environment:** PHP 8.2.12 / MariaDB 10.4.32 / Windows  
-**Status:** All 20 Automated Acceptance Tests PASSED (0 Failures)
+**Status:** All 31 Automated Acceptance Tests PASSED (0 Failures)
 
 ---
 
@@ -11,18 +11,22 @@
 
 | Test ID | Test Description | Expected Result | Status |
 |---|---|---|:---:|
-| **SC-01** | Stage A: Origin OUT Registration (Ekala) | Unique movement ref generated, status `DEPARTED_ORIGIN`, airman auto-saved to personnel directory | **PASS** |
-| **SC-02** | Stage A: Event Logging | Event type `ORIGIN_OUT` logged in `movement_events` with operator ID & timestamp | **PASS** |
-| **SC-03** | Gate Boundary Security Guard | Reject Destination IN if operator camp does not match movement destination | **PASS** |
-| **SC-04** | Stage B: Destination IN Confirmation (Katunayake) | Movement status transitions to `ARRIVED_DESTINATION`, actual check-in timestamp stamped | **PASS** |
-| **SC-05** | Stage B: 24h Temporary Accommodation Activation | Accommodation record created with status `ACTIVE`, camp `KAT` | **PASS** |
-| **SC-06** | Stage B: 24h Expiry Precision | `current_expires_at` is exactly +24 hours from actual IN timestamp | **PASS** |
-| **SC-07** | Stage C: Authorized Accommodation Extension | +24 hours added, status updated to `EXTENDED`, history logged in `accommodation_extensions` | **PASS** |
-| **SC-08** | Stage D: Destination OUT (Host Base Checkout) | Movement status transitions to `DEPARTED_DESTINATION`, accommodation status becomes `CLOSED` | **PASS** |
-| **SC-09** | Stage D: Accommodation Closure Timestamp | `checkout_at` timestamp stamped and operator recorded | **PASS** |
-| **SC-10** | Stage E: Origin Return IN (Final Home Base Arrival) | Movement status transitions to `COMPLETED`, lifecycle finalized | **PASS** |
-| **SC-11** | End-to-End Sequence Verification | Chronological events match: `ORIGIN_OUT` &rarr; `DESTINATION_IN` &rarr; `EXTENSION_GRANTED` &rarr; `DESTINATION_OUT` &rarr; `ORIGIN_RETURN_IN` | **PASS** |
-| **SC-12** | External Visitor System Isolation | External visitors table check-in / check-out functions normally and does not affect movement counts | **PASS** |
+| **SC-01** | SLAF Commissioned Officer Ranks Array | Official SLAF officer ranks loaded (`Plt Off` &rarr; `ACM`) | **PASS** |
+| **SC-02** | Authoritative Personnel Retrieval | Valid Service Number automatically loads Rank, Name, Trade, and Parent Camp | **PASS** |
+| **SC-03** | Read-Only Field Enforcement | Client attempts to forge Rank/Name/Camp are strictly ignored server-side | **PASS** |
+| **SC-04** | Non-Existent Service Number Guard | Unregistered Service Number displays validation error and blocks transaction | **PASS** |
+| **SC-05** | Presence at Origin Camp Guard | Rejects Origin OUT if airman is not currently stationed/present at operator's camp | **PASS** |
+| **SC-06** | Automatic Operator Camp Locking | Origin camp is automatically locked to operator's authenticated station session | **PASS** |
+| **SC-07** | Destination Camp Selection | Operator selects intended destination base from active locations | **PASS** |
+| **SC-08** | Predefined Movement Reason | Predefined reasons (e.g. Sports/Parade) combined with free-text notes | **PASS** |
+| **SC-09** | Commissioned Officer Authority Details | Officer Rank, SVS No (`03717`), Officer Name, and Signal Ref persisted | **PASS** |
+| **SC-10** | Conflicting Active Movement Prevention | Rejects new journey if airman has an active incomplete movement | **PASS** |
+| **SC-11** | Destination IN Camp Security | Reject check-in if operator camp does not match destination | **PASS** |
+| **SC-12** | 24h Accommodation Activation | Activated on Destination IN with precise 24-hour expiration | **PASS** |
+| **SC-13** | Accommodation Extension with Officer Authority | Extended with Commissioned Officer rank authorization | **PASS** |
+| **SC-14** | Destination OUT Checkout | Closes temporary accommodation and transitions to `DEPARTED_DESTINATION` | **PASS** |
+| **SC-15** | Final Return IN Completion | Finalizes journey at origin base, transitions to `COMPLETED` | **PASS** |
+| **SC-16** | External Visitor Isolation | External visitor system check-in / check-out functions normally | **PASS** |
 
 ---
 

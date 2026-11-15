@@ -1,6 +1,31 @@
 # Changelog
 All notable changes to the VARS project are documented in this file.
 
+## [2.1.0] - 2026-11-15
+### Added
+- **Service Number-Based Identification & Registration**:
+  - Serviceman registration process simplified: policemen only need to enter the Service Number (`svs_no`).
+  - Automatic retrieval of authoritative personnel data: Rank, Full Name, Section / Trade, and Parent Camp.
+  - Strict read-only presentation of personnel details: manual modifications by policemen are completely prevented.
+  - Validates service numbers against authoritative master personnel database (`personnel`), rejecting unverified records with clear error messaging.
+- **SLAF Commissioned Officer Ranks Selection**:
+  - Authorizing officer rank field converted from free-text to dropdown `<select>` loaded with official Sri Lanka Air Force Commissioned Officer ranks (`Plt Off`, `Fg Off`, `Flt Lt`, `Sqn Ldr`, `Wg Cdr`, `Gp Capt`, `Air Cdre`, `AVM`, `Air Mshl`, `ACM`).
+  - Applied to both Origin OUT movement registration modal and Temporary Accommodation extension modal.
+- **Predefined Movement Reasons**:
+  - Predefined options for movement reasons (Official Duty, Transit, Court Martial Witness, Medical Examination, Training, Sports/Parade, Technical Support, Administrative Clearance) plus free-text specific details.
+- **Automatic Operator Camp Identification**:
+  - Transaction origin camp automatically locked to the operator's authenticated station session.
+  - Manual tampering or origin changes by operators strictly prevented.
+- **Presence & Duplicate Prevention Guards**:
+  - Server-side guard prevents OUT transactions without valid current presence at the relevant camp.
+  - Multi-movement conflict guard prevents simultaneous overlapping journeys for the same serviceman.
+  - 60-second duplicate transaction throttle prevents accidental rapid resubmissions.
+- **Database Enhancements**:
+  - Created `migrations/002_authoritative_personnel_schema.sql`.
+  - Added `section_trade` column to `personnel` and `inter_camp_movements`.
+  - Added `movement_reason` column to `inter_camp_movements`.
+  - Auto-seeded 17 authoritative SLAF personnel across diverse trades and parent bases.
+
 ## [2.0.0] - 2026-11-13
 ### Added
 - **Inter-Camp Personnel Movement Tracking**:
