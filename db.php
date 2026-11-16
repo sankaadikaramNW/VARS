@@ -208,25 +208,6 @@ function ensureSchema(PDO $pdo): void
             $pdo->exec("ALTER TABLE inter_camp_movements ADD COLUMN movement_reason VARCHAR(120) NOT NULL DEFAULT '' AFTER destination_camp");
         }
     }
-
-    // Seed authoritative SLAF personnel if directory is empty or minimal
-    $pCount = (int)$pdo->query('SELECT COUNT(*) FROM personnel')->fetchColumn();
-    if ($pCount < 5) {
-        $migration002 = __DIR__ . '/migrations/002_authoritative_personnel_schema.sql';
-        if (is_file($migration002)) {
-            $sql002 = file_get_contents($migration002);
-            $stmts = array_filter(array_map('trim', explode(';', $sql002)));
-            foreach ($stmts as $s) {
-                if (!empty($s)) {
-                    try {
-                        $pdo->exec($s);
-                    } catch (Exception $e) {
-                        // ignore idempotent duplicate errors
-                    }
-                }
-            }
-        }
-    }
 }
 
 /**
