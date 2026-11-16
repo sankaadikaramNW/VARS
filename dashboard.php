@@ -694,7 +694,182 @@ if (($_GET['ajax'] ?? '') === 'audit_logs') {
     exit;
 }
 
-// formatVisitDuration() and buildVisitorReport() are defined in movement_service.php
+/**
+ * Format duration between check-in and check-out timestamps.
+ */
+function formatVisitDuration(?string $inDt, ?string $outDt): string
+{
+    if (empty($inDt) || empty($outDt)) {
+        return 'Still Inside';
+    }
+    $diff = max(0, strtotime($outDt) - strtotime($inDt));
+    $days = intdiv($diff, 86400);
+    $hrs  = intdiv($diff % 86400, 3600);
+    $mins = intdiv($diff % 3600, 60);
+    $parts = [];
+    if ($days > 0) $parts[] = $days . 'd';
+    if ($hrs > 0)  $parts[] = $hrs . 'h';
+    $parts[] = $mins . 'm';
+    return implode(' ', $parts);
+}
+
+/**
+ * Build full summary report rows, totals, and per-camp breakdown.
+ * Non-admin users are always scoped strictly to $currentLocation.
+ */
+function buildVisitorReport(PDO $pdo, bool $isAdmin, string $currentLocation, array $input): array
+{
+    global $hasVisitorsTable;
+    $loc = $isAdmin ? strtoupper(trim((string)($input['loc'] ?? 'ALL'))) : $currentLocation;
+    if ($loc === '') {
+        $loc = $isAdmin ? 'ALL' : $currentLocation;
+    }
+    if (!$hasVisitorsTable) {
+        return [
+            'rows'           => [],
+            'summary'        => [
+                'total'       => 0,
+                'still_in'    => 0,
+                'checked_out' => 0,
+            ],
+            'camp_breakdown' => [],
+            'loc_filter'     => $loc,
+            'generated_at'   => date('d M Y, H:i:s'),
+        ];
+    }
+
+    $status    = $input['status'] ?? 'all';
+    if (!in_array($status, ['all', 'in', 'out'], true)) {
+        $status = 'all';
+    }
+    $dateField = $input['date_field'] ?? 'any';
+    if (!in_array($dateField, ['any', 'in', 'out'], true)) {
+        $dateField = 'any';
+    }
+    $q         = trim((string)($input['q'] ?? ''));
+    $fromDate  = trim((string)($input['from_date'] ?? ''));
+    $fromTime  = trim((string)($input['from_time'] ?? ''));
+    $toDate    = trim((string)($input['to_date'] ?? ''));
+    $toTime    = trim((string)($input['to_time'] ?? ''));
+
+    $fromDt = null;
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $fromDate)) {
+        $t = preg_match('/^\d{2}:\d{2}$/', $fromTime) ? $fromTime . ':00' : '00:00:00';
+        $fromDt = $fromDate . ' ' . $t;
+    }
+    $toDt = null;
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $toDate)) {
+        $t = preg_match('/^\d{2}:\d{2}$/', $toTime) ? $toTime . ':59' : '23:59:59';
+        $toDt = $toDate . ' ' . $t;
+    }
+
+    $where  = [];
+    $params = [];
+
+    if (!$isAdmin || $loc !== 'ALL') {
+        $where[]             = 'v.location = :r_loc';
+        $params[':r_loc']    = $isAdmin ? $loc : $currentLocation;
+    }
+
+    if ($status === 'in') {
+        $where[] = 'v.out_datetime IS NULL';
+    } elseif ($status === 'out') {
+        $where[] = 'v.out_datetime IS NOT NULL';
+    }
+
+    if ($q !== '') {
+        $where[]         = '(v.svs_no LIKE :rq1 OR v.name LIKE :rq2 OR v.nic_no LIKE :rq3 OR v.parent_camp LIKE :rq4 OR v.location LIKE :rq5 OR v.authority_by LIKE :rq6 OR v.remarks LIKE :rq7)';
+        $params[':rq1']  = '%' . $q . '%';
+        $params[':rq2']  = '%' . $q . '%';
+        $params[':rq3']  = '%' . $q . '%';
+        $params[':rq4']  = '%' . $q . '%';
+        $params[':rq5']  = '%' . $q . '%';
+        $params[':rq6']  = '%' . $q . '%';
+        $params[':rq7']  = '%' . $q . '%';
+    }
+
+    if ($fromDt !== null || $toDt !== null) {
+        $rangeCond = function (string $col, string $prefix) use ($fromDt, $toDt, &$params): string {
+            $sub = [];
+            if ($fromDt !== null) {
+                $sub[] = "{$col} >= :{$prefix}_from";
+                $params[":{$prefix}_from"] = $fromDt;
+            }
+            if ($toDt !== null) {
+                $sub[] = "{$col} <= :{$prefix}_to";
+                $params[":{$prefix}_to"] = $toDt;
+            }
+            return '(' . implode(' AND ', $sub) . ')';
+        };
+
+        if ($dateField === 'in') {
+            $where[] = $rangeCond('v.in_datetime', 'in');
+        } elseif ($dateField === 'out') {
+            $where[] = '(v.out_datetime IS NOT NULL AND ' . $rangeCond('v.out_datetime', 'out') . ')';
+        } else {
+            $inExpr  = $rangeCond('v.in_datetime', 'any_in');
+            $outExpr = '(v.out_datetime IS NOT NULL AND ' . $rangeCond('v.out_datetime', 'any_out') . ')';
+            $where[] = "({$inExpr} OR {$outExpr})";
+        }
+    }
+
+    $whereSql = $where ? (' WHERE ' . implode(' AND ', $where)) : '';
+
+    $rowSql = 'SELECT v.*, u.name AS recorded_by
+               FROM visitors v
+               LEFT JOIN users u ON u.id = v.created_by'
+            . $whereSql
+            . ' ORDER BY v.id DESC';
+    $rowStmt = $pdo->prepare($rowSql);
+    $rowStmt->execute($params);
+    $rows = $rowStmt->fetchAll();
+
+    $total      = count($rows);
+    $stillIn    = 0;
+    $checkedOut = 0;
+    $campMap    = [];
+
+    foreach ($rows as &$r) {
+        $isOut = !empty($r['out_datetime']);
+        if ($isOut) {
+            $checkedOut++;
+        } else {
+            $stillIn++;
+        }
+
+        $camp = strtoupper($r['location'] ?: 'SJP');
+        if (!isset($campMap[$camp])) {
+            $campMap[$camp] = ['location' => $camp, 'total' => 0, 'still_in' => 0, 'checked_out' => 0];
+        }
+        $campMap[$camp]['total']++;
+        if ($isOut) {
+            $campMap[$camp]['checked_out']++;
+        } else {
+            $campMap[$camp]['still_in']++;
+        }
+
+        $r['in_date_fmt']  = date('d M Y', strtotime($r['in_datetime']));
+        $r['in_time_fmt']  = date('H:i:s', strtotime($r['in_datetime']));
+        $r['out_date_fmt'] = $isOut ? date('d M Y', strtotime($r['out_datetime'])) : '';
+        $r['out_time_fmt'] = $isOut ? date('H:i:s', strtotime($r['out_datetime'])) : '';
+        $r['duration_fmt'] = formatVisitDuration($r['in_datetime'], $r['out_datetime'] ?? null);
+    }
+    unset($r);
+
+    ksort($campMap);
+
+    return [
+        'rows'           => $rows,
+        'summary'        => [
+            'total'       => $total,
+            'still_in'    => $stillIn,
+            'checked_out' => $checkedOut,
+        ],
+        'camp_breakdown' => array_values($campMap),
+        'loc_filter'     => $loc,
+        'generated_at'   => date('d M Y, H:i:s'),
+    ];
+}
 
 // Report Summary JSON endpoint
 if (($_GET['ajax'] ?? '') === 'report') {
@@ -721,13 +896,6 @@ $initialPendingArrivals = fetchPendingArrivalsList($pdo, $isAdmin, $currentLocat
 $initialAccommodations  = fetchAccommodationsList($pdo, $isAdmin, $currentLocation, []);
 $initialMovementCounts  = fetchMovementCounts($pdo, $isAdmin, $currentLocation);
 $initialAuditLogs       = ($isAdmin || $isProvost) ? fetchAuditLogsList($pdo, $isAdmin, $currentLocation, []) : [];
-
-// Initial clock states (matching client date format)
-$initialHours = date('h');
-$initialMins  = date('i');
-$initialSecs  = date('s');
-$initialAmpm  = date('A');
-$initialDate  = date('l, F j, Y');
 ?>
 <!DOCTYPE html>
 <html lang="en" class="h-full"
@@ -952,22 +1120,6 @@ $initialDate  = date('l, F j, Y');
             Visiting Airmen Record System
           </p>
         </div>
-      </div>
-
-      <!-- Center: Real-time Live Digital Clock & Date Widget -->
-      <div class="hidden sm:flex flex-col items-center justify-center px-4 py-1 select-none">
-        <div class="flex items-baseline tabular-nums leading-none">
-          <span class="text-xl sm:text-2xl font-black text-slate-800 dark:text-white tracking-tight"
-                x-text="clock.hours"><?= $initialHours ?></span>
-          <span class="text-xl sm:text-2xl font-black text-slate-800 dark:text-white tracking-tight ml-2"
-                x-text="clock.minutes"><?= $initialMins ?></span>
-          <span class="text-sm sm:text-base font-semibold text-slate-500 dark:text-slate-400 ml-2"
-                x-text="clock.seconds"><?= $initialSecs ?></span>
-          <span class="text-xs font-bold font-sans text-slate-500 dark:text-slate-400 uppercase ml-1.5"
-                x-text="clock.ampm"><?= $initialAmpm ?></span>
-        </div>
-        <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400 tracking-wide mt-1 text-center"
-             x-text="clock.dateStr"><?= $initialDate ?></div>
       </div>
 
       <!-- Right side controls -->
@@ -2718,10 +2870,7 @@ $initialDate  = date('l, F j, Y');
               <template x-for="(r, idx) in reportRows" :key="r.id">
                 <tr class="hover:bg-slate-50/80 dark:hover:bg-blue-900/20 transition-colors">
                   <td class="px-3 py-2.5 font-mono font-semibold text-slate-700 dark:text-slate-400" x-text="idx + 1"></td>
-                  <td class="px-3 py-2.5 whitespace-nowrap">
-                    <div class="font-mono font-bold text-blue-700 dark:text-blue-400" x-text="r.svs_no"></div>
-                    <div class="text-[10px] text-slate-500 font-mono" x-show="r.movement_ref" x-text="r.movement_ref"></div>
-                  </td>
+                  <td class="px-3 py-2.5 font-mono font-bold text-blue-700 dark:text-blue-400 whitespace-nowrap" x-text="r.svs_no"></td>
                   <td class="px-3 py-2.5 whitespace-nowrap">
                     <span class="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300 font-bold border border-blue-200 dark:border-blue-800/50"
                           x-text="r.location"></span>
@@ -2730,10 +2879,7 @@ $initialDate  = date('l, F j, Y');
                     <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-blue-950/60 text-black dark:text-blue-200 font-bold border border-slate-300 dark:border-blue-900/40"
                           x-text="r.rank || '—'"></span>
                   </td>
-                  <td class="px-3 py-2.5 whitespace-nowrap">
-                    <div class="font-bold text-black dark:text-slate-100" x-text="r.name"></div>
-                    <div class="text-[10px] text-slate-500 font-medium" x-show="r.section_trade" x-text="r.section_trade"></div>
-                  </td>
+                  <td class="px-3 py-2.5 font-bold text-black dark:text-slate-100 whitespace-nowrap" x-text="r.name"></td>
                   <td class="px-3 py-2.5 font-mono font-medium text-black dark:text-slate-300 whitespace-nowrap" x-text="r.nic_no || '—'"></td>
                   <td class="px-3 py-2.5 font-medium text-black dark:text-slate-300 whitespace-nowrap" x-text="r.parent_camp || '—'"></td>
                   <td class="px-3 py-2.5 whitespace-nowrap">
@@ -2756,13 +2902,12 @@ $initialDate  = date('l, F j, Y');
                   <td class="px-3 py-2.5 whitespace-nowrap font-medium text-black dark:text-slate-300" x-text="r.authority_by || '—'"></td>
                   <td class="px-3 py-2.5 whitespace-nowrap font-medium text-slate-700 dark:text-slate-300" x-text="r.recorded_by || '—'"></td>
                   <td class="px-3 py-2.5 whitespace-nowrap">
-                    <span x-show="r.is_inside"
+                    <span x-show="!r.out_datetime"
                           class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-400 font-bold border border-emerald-300 dark:border-emerald-800/40">
                       Inside
                     </span>
-                    <span x-show="!r.is_inside"
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-blue-950/60 text-black dark:text-slate-300 font-bold border border-slate-300 dark:border-blue-900/40"
-                          x-text="r.status_label || 'Out'">
+                    <span x-show="r.out_datetime"
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-blue-950/60 text-black dark:text-slate-300 font-bold border border-slate-300 dark:border-blue-900/40">
                       Out
                     </span>
                   </td>
@@ -3756,41 +3901,10 @@ function varsApp() {
     // Toast
     toast: { show: false, message: '', success: true, timer: null },
 
-    // Live Digital Clock state
-    clock: {
-      hours: <?= json_encode($initialHours) ?>,
-      minutes: <?= json_encode($initialMins) ?>,
-      seconds: <?= json_encode($initialSecs) ?>,
-      ampm: <?= json_encode($initialAmpm) ?>,
-      dateStr: <?= json_encode($initialDate) ?>
-    },
-
-    updateClock() {
-      const now = new Date();
-      let h = now.getHours();
-      const ampm = h >= 12 ? 'PM' : 'AM';
-      h = h % 12;
-      h = h ? h : 12; // 12-hour format
-      this.clock.hours = String(h).padStart(2, '0');
-      this.clock.minutes = String(now.getMinutes()).padStart(2, '0');
-      this.clock.seconds = String(now.getSeconds()).padStart(2, '0');
-      this.clock.ampm = ampm;
-
-      const options = { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' };
-      this.clock.dateStr = now.toLocaleDateString('en-US', options);
-    },
-
     // ── Lifecycle ──────────────────────────────────────────
     init() {
       this.darkMode = localStorage.getItem('vars_dark') === 'true';
       this.sidebarCollapsed = localStorage.getItem('vars_sidebar_collapsed') === 'true';
-
-      // Start Real-Time Live Clock (updates every second)
-      this.updateClock();
-      setInterval(() => {
-        this.updateClock();
-      }, 1000);
-
       setInterval(() => {
         if (this.activeTab === 'visitors' && !this.modal) {
           this.fetchVisitors(true);
@@ -3935,9 +4049,9 @@ function varsApp() {
         return;
       }
       const headers = [
-        '#', 'Movement Ref', 'SVS No', 'Camp Route', 'Rank', 'Name', 'Trade', 'NIC No', 'Parent Camp',
+        '#', 'SVS No', 'Camp', 'Rank', 'Name', 'NIC No', 'Parent Camp',
         'In Date', 'In Time', 'Out Date', 'Out Time', 'Duration',
-        'Remarks / Reason', 'Authority By', 'Recorded By', 'Status'
+        'Remarks', 'Authority By', 'Recorded By', 'Status'
       ];
       const esc = (val) => {
         const str = val === null || val === undefined ? '' : String(val);
@@ -3947,12 +4061,10 @@ function varsApp() {
       this.reportRows.forEach((r, idx) => {
         const row = [
           idx + 1,
-          r.movement_ref || '',
           r.svs_no || '',
           r.location || '',
           r.rank || '',
           r.name || '',
-          r.section_trade || '',
           r.nic_no || '',
           r.parent_camp || '',
           r.in_date_fmt || '',
@@ -3963,7 +4075,7 @@ function varsApp() {
           r.remarks || '',
           r.authority_by || '',
           r.recorded_by || '',
-          r.is_inside ? 'Inside' : (r.status_label || 'Out')
+          r.out_datetime ? 'Out Camp' : 'In Camp'
         ];
         lines.push(row.map(esc).join(','));
       });

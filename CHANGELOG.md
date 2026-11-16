@@ -2,19 +2,7 @@
 All notable changes to the VARS project are documented in this file.
 
 ## [2.2.0] - 2026-11-15
-### Added
-- **Real-Time Live Digital Clock & Date Widget in Navigation Bar**:
-  - Embedded a styled digital clock in the center of the top navigation bar matching the design aesthetic in the reference specification.
-  - Displays large bold digits for hours and minutes, accompanied by seconds and AM/PM indicators.
-  - Displays full localized date format (e.g. `Sunday, November 15, 2026`).
-  - Implemented 1-second interval live updates via Alpine.js with `tabular-nums` zero-jitter formatting and initial server-side fallback rendering to prevent flash of unstyled content.
-  - Styled with a clean, borderless layout directly on the navigation bar background.
-
 ### Changed
-- **Removed Automatic Personnel Seeding on Refresh & Cleared Personnel Records**:
-  - Removed the automatic seed execution block from `ensureSchema()` in `db.php` that was re-inserting dummy personnel records when the directory had fewer than 5 rows.
-  - Removed dummy seed `INSERT` queries from `migrations/002_authoritative_personnel_schema.sql`.
-  - Cleared all personnel records from MySQL `personnel` table so the table remains clean and under full manual/administrative control without unexpected auto-population on browser refresh.
 - **Removed Unused Database Fields (Migration 004)**:
   - Created and executed `migrations/004_remove_unused_fields.sql`.
   - Safely dropped `authority_ref` and `authority_designation` columns from the `inter_camp_movements` table.
